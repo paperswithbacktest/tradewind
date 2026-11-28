@@ -12,6 +12,8 @@ the event bus delivers the notifications, the strategy steps, analyzers step.
 
 from __future__ import annotations
 
+import contextlib
+
 from . import indicator as _indicator
 from .broker import BackBroker
 from .clock import Phase, UnionClock
@@ -269,24 +271,29 @@ class Engine(ParamsBase):
         return self._universe_provider
 
     def run(self, **kwargs):
-        ctx = self._tw_open_run(kwargs)
-        if ctx is None:
-            return []
-        clock, market, strategies = ctx
-        broker, bus = self._broker, self._broker.bus
-        self._tw_runstop = False
         try:
-            for s in clock:
-                self._slice(s, broker, market, bus, strategies)
-                if self._tw_runstop:
-                    break
+            ctx = self._tw_open_run(kwargs)
+            if ctx is None:
+                return []
+            clock, market, strategies = ctx
+            broker, bus = self._broker, self._broker.bus
+            self._tw_runstop = False
+            try:
+                for s in clock:
+                    self._slice(s, broker, market, bus, strategies)
+                    if self._tw_runstop:
+                        break
+            finally:
+                self._tw_release_bus()
+            # Observed on the oracle: notifications are delivered at the start of the next
+            # bar only, so what an order placed on the last bar produced is never notified,
+            # and nothing is delivered after the loop.
+            self._tw_stop_run(strategies)
+            return strategies
         finally:
-            self._tw_release_bus()
-        # Observed on the oracle: notifications are delivered at the start of the next
-        # bar only, so what an order placed on the last bar produced is never notified,
-        # and nothing is delivered after the loop.
-        self._tw_stop_run(strategies)
-        return strategies
+            # on an exception too: the strategies built so far are in runstrats
+            for built in self.runstrats:
+                _close_progress_bars(built)
 
     def _tw_open_run(self, kwargs, make_clock=None, quiet_allowed=True):
         """Everything a run does before its first slice: parameters, feeds, the clock, the
@@ -455,11 +462,14 @@ class Engine(ParamsBase):
         self._tw_ungated = []
 
     def _tw_stop_run(self, strategies):
-        for strat in strategies:
-            strat.stop()
-            for an in strat.analyzers:
-                an.stop()
-        self._fingerprint.finish()
+        try:
+            for strat in strategies:
+                strat.stop()
+                for an in strat.analyzers:
+                    an.stop()
+            self._fingerprint.finish()
+        finally:
+            _close_progress_bars(strategies)
 
     def _slice(self, s, broker, market, bus, strategies):
         """One slice, in the sixteen phases of spec/05 § 3.
@@ -697,6 +707,38 @@ class Engine(ParamsBase):
         an = bound(*args, **kwargs)
         an.__class__ = ancls
         return an
+
+
+def _is_progress_bar(value) -> bool:
+    """Whether ``value`` is a tqdm progress bar, without importing tqdm (not a dependency)."""
+    return any(getattr(c, "__module__", "").partition(".")[0] == "tqdm" for c in type(value).__mro__)
+
+
+def _close_progress_bars(strategies) -> None:
+    """Close the progress bars a run's strategies hold in their attributes (and a typed
+    strategy's, ``host.typed``) once the run ends, normally or on an exception.
+
+    A bar left open is closed by its own ``__del__``, which formats the bar with
+    ``datetime.now()``. A strategy sits in reference cycles (its engine, its lines and
+    indicators), so it is freed by the collector, and the last collection of an
+    interpreter's shutdown runs after the datetime C module is torn down: on CPython 3.13
+    that ``__del__`` crashes the process (exit 139) after the script has finished, whichever
+    engine ran (pwb-toolbox's ``BaseStrategy`` opens a bar in ``__init__`` and never closes
+    it). A closed bar's ``__del__`` does nothing. Closing prints the bar's last state, as
+    the end of a ``with tqdm(...)`` block would; no value of the run depends on it.
+    """
+    for strat in strategies:
+        holders = [strat]
+        typed = (getattr(strat, "__dict__", None) or {}).get("typed")
+        if typed is not None:
+            holders.append(typed)
+        for obj in holders:
+            for value in list((getattr(obj, "__dict__", None) or {}).values()):
+                if _is_progress_bar(value):
+                    # a failing close (its stream already closed) must not replace the
+                    # run's result or the exception being raised
+                    with contextlib.suppress(Exception):
+                        value.close()
 
 
 def _check_normalization(mode) -> None:
