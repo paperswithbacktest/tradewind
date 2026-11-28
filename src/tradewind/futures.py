@@ -21,7 +21,9 @@ Tradewind's own.
 * ``FutureChain``, ``RollOnDate``, ``RollOnVolume``, ``Roller``: which contract to hold, and
   the roll as two real orders (close the old contract, open the next), each paying its fee
   and slippage; the rules hold only the months of the root's liquid cycle
-  (``LIQUID_CYCLES``, ``liquid_cycle``), never the thin serial months;
+  (``LIQUID_CYCLES``, ``liquid_cycle``), never the thin serial months; several contracts of
+  one root at once: ``rank`` on the rules, a ``Roller`` with ``legs``, and
+  ``calendar_spread`` / ``CalendarSpread``, legs placed as one all-or-none group (spec/09 § 11);
 * ``continuous``: the back-adjusted series of a chain for the signals (``ratio``,
   ``difference`` or ``none``); ``ContinuousData``, its feed, which cannot be traded;
 * ``add_futures``: one ``FutureData`` per contract of a daily table, the expiries handled by
@@ -290,6 +292,9 @@ class FuturesMargin:
         if base is None:
             base = state.scratch["_tw_futures_initial"] = broker.futures.requirement(broker, "initial")
         contract = _contract(security)
+        group = order._tw_spread
+        if group is not None:
+            return self._check_group(broker, group, order, pos_size, check_price, state, base)
         fee = order_fee_of(security, order, order.size, check_price, state.time)
         extra = self._extra(contract, pos_size, order.size)
         pseudo[sid] = pos_size + order.size
@@ -298,9 +303,35 @@ class FuturesMargin:
             return BuyingPowerCheck(False, consumed, "initial margin not covered")
         return BuyingPowerCheck(True, consumed)
 
+    def _check_group(self, broker, group, order, pos_size, check_price, state, base) -> BuyingPowerCheck:
+        """Phase 5 for a leg of an all-or-none group (spec/09 § 11.3): the first leg checked
+        decides for every leg, on their margin and fees together; a refused group consumes
+        no cash."""
+        security = order.data.security
+        pseudo = state.pseudo_positions
+        if group.accepted is None:
+            def positions(sid, o):
+                p = pseudo.get(sid)
+                return p if p is not None else broker.getposition(o.data).size
+
+            def price_of(o):
+                return check_price if o is order else broker._check_price(o, o.data)
+
+            extra, fees = group._base_extra(broker, positions, price_of)
+            group.accepted = not (extra > 0 and order._check and state.running_cash - extra - fees < base)
+        if not group.accepted:
+            return BuyingPowerCheck(False, 0.0, "spread: initial margin of the legs not covered")
+        fee = order_fee_of(security, order, order.size, check_price, state.time)
+        extra = self._extra(_contract(security), pos_size, order.size)
+        pseudo[security.id] = pos_size + order.size
+        return BuyingPowerCheck(True, extra + fee)
+
     def check_fill(self, security, order, fill: FillProposal, cash: float,
                    time: Timestamp = 0) -> FillProposal | None:
         broker = security._broker
+        group = order._tw_spread
+        if group is not None:
+            return self._fill_group(broker, group, order, fill, cash)
         contract = _contract(security)
         size, price = fill.quantity, fill.price
         pos_size = broker.getposition(security.feed).size
@@ -315,6 +346,27 @@ class FuturesMargin:
         if reversing:
             return FillProposal(-pos_size, price)
         return None
+
+    def _fill_group(self, broker, group, order, fill, cash) -> FillProposal | None:
+        """Phase 6 for a leg of an all-or-none group: the first leg to fill checks every
+        leg still to fill, at this bar's open, against the cash; the others follow."""
+        if group.filled is None:
+            todo = [o for o in group.orders if o.alive()]
+
+            def positions(sid, o):
+                return broker.getposition(o.data).size
+
+            def price_of(o):
+                if o is order:
+                    return fill.price
+                feed = o.data
+                return float(feed.open[0]) if len(feed) else None
+
+            sub = CalendarSpread(group.legs, tuple(todo))
+            extra, fees = sub._base_extra(broker, positions, price_of)
+            required = broker.futures.requirement(broker, "initial")
+            group.filled = not (extra > 0 and cash - fees - extra < required)
+        return fill if group.filled else None
 
     def quantity_for_target_value(self, security, target_value, current_value, price) -> float:
         notional = price * _contract(security).multiplier
@@ -644,22 +696,45 @@ class FutureExpiries:
 # -- chains and rolls ----------------------------------------------------------------------------------
 
 
+def _check_rank(rank) -> None:
+    if isinstance(rank, bool) or not isinstance(rank, (int, np.integer)) or rank < 1:
+        raise ValueError(f"rank is a whole number from 1 (the front of the cycle), got {rank!r}")
+
+
+def _rule_repr(rule) -> str:
+    """A rule's repr; ``rank`` shown only off the front, so a rank-1 rule reads as before."""
+    extra = f", rank={rule.rank}" if rule.rank != 1 else ""
+    return f"{type(rule).__name__}(days_before={rule.days_before!r}, cycle={rule.cycle!r}{extra})"
+
+
 @dataclass(frozen=True, slots=True)
 class RollOnDate:
     """Hold the nearest contract of the root's liquid cycle (``liquid_cycle``) whose last
     trading date is more than ``days_before`` calendar days away (the rule of the rolled
     series of the catalogue: 7 days). ``cycle``: ``None`` for the root's entry of
-    ``LIQUID_CYCLES``, month letters (``"GJMQVZ"``), ``"all"``, or a mapping by root."""
+    ``LIQUID_CYCLES``, month letters (``"GJMQVZ"``), ``"all"``, or a mapping by root.
+    ``rank``: 1 (default) holds that contract; ``rank=k`` the k-th such contract (2: the
+    next one of the cycle), for a leg of a ``Roller`` that holds several (spec/09 § 11)."""
 
     days_before: int = 7
     cycle: Any = None
+    rank: int = 1
+
+    def __post_init__(self):
+        _check_rank(self.rank)
+
+    def __repr__(self):
+        return _rule_repr(self)
 
     def choose(self, chain: FutureChain, day: _dt.date, current: FutureContract | None) -> FutureContract | None:
         months = liquid_cycle(chain.root, self.cycle)
+        k = self.rank
         for c in chain.contracts:
             if (c.last_trade_date - day).days > self.days_before and _in_cycle(c, months) and (
                     c.first_trade_date is None or c.first_trade_date <= day):
-                return c
+                k -= 1
+                if not k:
+                    return c
         return None
 
 
@@ -671,10 +746,19 @@ class RollOnVolume:
     its last trading date. The default, 5 days, leaves a session to fill the roll before the last
     trading date across a weekend and a holiday; a rule that decides on the last trading day
     itself fills after it, and the position meets its expiry (``FutureExpiryError`` by
-    default). ``cycle`` as for ``RollOnDate``: the serial months outside it are never held."""
+    default). ``cycle`` as for ``RollOnDate``: the serial months outside it are never held.
+    ``rank=k`` (default 1) holds the contract k - 1 places after the one the front rule holds,
+    in the same cycle; every rank rolls on the bar the front does (spec/09 § 11)."""
 
     days_before: int = 5
     cycle: Any = None
+    rank: int = 1
+
+    def __post_init__(self):
+        _check_rank(self.rank)
+
+    def __repr__(self):
+        return _rule_repr(self)
 
     def choose(self, chain: FutureChain, day: _dt.date, current: FutureContract | None) -> FutureContract | None:
         months = liquid_cycle(chain.root, self.cycle)
@@ -682,6 +766,20 @@ class RollOnVolume:
                 and _in_cycle(c, months) and (c.first_trade_date is None or c.first_trade_date <= day)]
         if not live:
             return None
+        if self.rank == 1:
+            return self._front(chain, day, current, live)
+        # rank k: the contract k - 1 places after the front pick, the front read back from
+        # the contract this rank held (k - 1 places before it), so the rule stays stateless
+        # and every rank rolls on the same bar as the front (spec/09 § 11.2)
+        front = None
+        if current is not None and current in live:
+            j = live.index(current) - (self.rank - 1)
+            front = live[j] if j >= 0 else None
+        pick = self._front(chain, day, front, live)
+        j = live.index(pick) + self.rank - 1
+        return live[j] if j < len(live) else None
+
+    def _front(self, chain, day, current, live):
         if current is None or current not in live:
             # start (or a forced move): the most traded of the two nearest live contracts
             cands = live[:2]
@@ -748,6 +846,78 @@ class Roll:
     new: str
     quantity: float
     orders: tuple = ()
+    leg: Any = None                     # the leg that rolled, for a Roller with legs
+
+
+@dataclass(eq=False, slots=True)
+class CalendarSpread:
+    """Orders on several contracts placed as one all-or-none group (spec/09 § 11.3): a
+    calendar spread, or the legs of a ``Roller`` target with ``link=True``. ``legs`` are
+    ``(feed, signed size)`` in placement order. At acceptance (phase 5) the first leg
+    checked asks the initial margin and the fees of **every** leg; when they are not
+    covered every leg is refused (Margin). At the fill (phase 6) the first leg to fill
+    checks the whole group again at the fill prices; refused, no leg fills. A leg whose
+    contract has no bar at the open waits as a market order does: ``legged`` is then true
+    (one leg filled, the other not yet). Each leg is margined as an outright: no spread
+    credit (spec/09 § 11.4)."""
+
+    legs: tuple
+    orders: tuple = ()
+    time: float = float("nan")
+    accepted: bool | None = None        # the group's decision at phase 5
+    filled: bool | None = None          # the group's decision at the first fill
+
+    @property
+    def legged(self) -> bool:
+        done = [o.status == o.Completed for o in self.orders]
+        return any(done) and not all(done)
+
+    def _base_extra(self, broker, positions, price_of) -> tuple[float, float]:
+        """Initial margin blocked (+) or freed (-), and fees, of every leg."""
+        extra = fees = 0.0
+        for order in self.orders:
+            security = order.data.security
+            sid = security.id
+            pos = positions(sid, order)
+            price = price_of(order)
+            extra += FuturesMargin._extra(_contract(security), pos, order.size)
+            if price is not None:
+                fees += order_fee_of(security, order, order.size, price, broker._now)
+        return extra, fees
+
+
+def calendar_spread(strategy, near, far, quantity: float, chain: FutureChain | None = None) -> CalendarSpread:
+    """Buy ``quantity`` of the ``near`` contract and sell as many of the ``far`` one, as one
+    all-or-none group (``CalendarSpread``); a negative ``quantity`` sells the spread (short
+    the near, long the far), the exchanges' convention for buying and selling a calendar
+    spread. ``near`` / ``far``: feeds, or contracts or symbols of ``chain``. Two market
+    orders, placed on this bar and filled at the next open, each paying its fee and its
+    slippage."""
+    if not quantity:
+        raise ValueError("a spread of 0 contracts")
+
+    def feed_of(x):
+        if hasattr(x, "_tw_future"):
+            return x
+        if chain is None:
+            raise ValueError("name the legs by feed, or pass the chain")
+        return chain.feed(x)
+
+    a, b = feed_of(near), feed_of(far)
+    if a is b:
+        raise ValueError("a calendar spread needs two different contracts")
+    q = float(quantity)
+    legs = ((a, q), (b, -q))
+    group = CalendarSpread(legs)
+    placed = []
+    for feed, size in legs:
+        order = strategy.buy(data=feed, size=size) if size > 0 else strategy.sell(data=feed, size=-size)
+        if order is not None:
+            order._tw_spread = group
+            placed.append(order)
+    group.orders = tuple(placed)
+    group.time = float(strategy.broker._dtnum)
+    return group
 
 
 class Roller:
@@ -758,15 +928,29 @@ class Roller:
     the roll is what those two fills cost, not an adjustment of the series.
 
     In ``next()``: ``self.roller.target(3)`` (long 3), ``target(-2)`` (short 2), ``target(0)``
-    (flat). ``rolls`` lists the rolls placed."""
+    (flat). ``rolls`` lists the rolls placed.
 
-    def __init__(self, strategy, chain: FutureChain, rule=None):
+    **Several contracts of the root at once** (spec/09 § 11): ``legs`` names each leg and
+    what it holds -- a rule (``RollOnDate(rank=2)``) or a fixed contract (a
+    ``FutureContract`` or its symbol). ``target({"near": -1, "far": 1})`` then holds those
+    quantities, and ``target({"CLM0": 3, "CLN0": 2})`` holds named contracts (with or without
+    ``legs``). A mapping target holds exactly what it names in the chain: any other contract
+    of the root is closed. Orders are netted per contract (two legs on one contract make
+    one order), the reducing ones placed first; a leg whose contract changes with a
+    position on both sides of the change is a ``Roll`` of that leg. ``link=True`` places
+    the orders of the call as one all-or-none group (``CalendarSpread``)."""
+
+    def __init__(self, strategy, chain: FutureChain, rule=None, legs: Mapping[Any, Any] | None = None):
         self.strategy = strategy
         self.chain = chain
         self.rule = rule if rule is not None else RollOnDate()
         self.current: FutureContract | None = None
         self.rolls: list[Roll] = []
         self._orders: list = []
+        self.legs = dict(legs) if legs is not None else None
+        self.current_legs: dict = {}
+        self.spreads: list = []
+        self._leg_qty: dict = {}
 
     def active(self) -> FutureContract | None:
         """The contract the rule picks on the strategy's current bar."""
@@ -786,9 +970,14 @@ class Roller:
                 out[c.symbol] = q
         return out
 
-    def target(self, contracts: float):
+    def target(self, contracts, link: bool = False):
         """Place what it takes to hold ``contracts`` in the active contract; returns the
-        orders placed (none while earlier ones are still open)."""
+        orders placed (none while earlier ones are still open). ``contracts`` may be a
+        mapping, by leg or by contract: see the class (spec/09 § 11)."""
+        if isinstance(contracts, Mapping):
+            return self._target_many(contracts, link)
+        if self.legs is not None:
+            raise ValueError("this Roller has legs: target a mapping {leg: contracts}")
         if any(o.alive() for o in self._orders):
             return []
         self._orders = []
@@ -821,9 +1010,80 @@ class Roller:
         self._orders = placed
         return placed
 
-    def _record(self, old, new, quantity, orders):
+    # -- several contracts of the root (spec/09 § 11) -----------------------------------------
+    def active_legs(self) -> dict:
+        """The contract each leg holds on the strategy's current bar (``None``: no contract
+        for it, or not listed yet)."""
+        if self.legs is None:
+            return {}
+        day = num2date(self.strategy.broker._dtnum).date()
+        return {leg: self._resolve(spec, day, self.current_legs.get(leg)) for leg, spec in self.legs.items()}
+
+    def _resolve(self, spec, day, current):
+        if hasattr(spec, "choose"):
+            c = spec.choose(self.chain, day, current)
+        else:
+            c = spec if isinstance(spec, FutureContract) else self.chain.contract(str(spec))
+        if c is not None and not len(self.chain.feed(c)):
+            return None                                  # not listed yet
+        return c
+
+    def _target_many(self, wanted: Mapping, link: bool):
+        if any(o.alive() for o in self._orders):
+            return []
+        self._orders = []
         strat = self.strategy
-        roll = Roll(float(strat.broker._dtnum), old, new, quantity, tuple(orders))
+        legs = self.active_legs()
+        desired: dict[str, float] = {}
+        now_legs = {}
+        for key, q in wanted.items():
+            if self.legs is not None and key in self.legs:
+                c = legs[key]
+                now_legs[key] = (c, float(q))
+            else:
+                c = key if isinstance(key, FutureContract) else self.chain.contract(str(key))
+                if not len(self.chain.feed(c)):
+                    c = None
+            if c is not None and q:
+                desired[c.symbol] = desired.get(c.symbol, 0.0) + float(q)
+        held = self.held()
+        reduce, increase = [], []
+        for symbol in list(held) + [s for s in desired if s not in held]:
+            have, want = held.get(symbol, 0.0), desired.get(symbol, 0.0)
+            if want == have:
+                continue
+            feed = self.chain.feeds[symbol]
+            if feed.security.is_delisted:
+                continue
+            (reduce if abs(want) < abs(have) or want * have < 0 else increase).append((feed, want - have))
+        placed = []
+        steps = reduce + increase
+        group = CalendarSpread(tuple(steps)) if link and len(steps) > 1 else None
+        for feed, delta in steps:
+            order = strat.buy(data=feed, size=delta) if delta > 0 else strat.sell(data=feed, size=-delta)
+            if order is not None:
+                placed.append(order)
+                if group is not None:
+                    order._tw_spread = group
+        if group is not None:
+            group.orders = tuple(placed)
+            group.time = float(strat.broker._dtnum)
+            self.spreads.append(group)
+        for key, (c, q) in now_legs.items():
+            old = self.current_legs.get(key)
+            before = self._leg_qty.get(key, 0.0)
+            if old is not None and c is not None and old.symbol != c.symbol and before and q:
+                touched = tuple(o for o in placed if o.data._name in (old.symbol, c.symbol))
+                self._record(old.symbol, c.symbol, q, touched, leg=key)
+            if c is not None:
+                self.current_legs[key] = c
+            self._leg_qty[key] = q if c is not None else 0.0
+        self._orders = placed
+        return placed
+
+    def _record(self, old, new, quantity, orders, leg=None):
+        strat = self.strategy
+        roll = Roll(float(strat.broker._dtnum), old, new, quantity, tuple(orders), leg)
         self.rolls.append(roll)
         book = getattr(strat.broker, "_tw_futures", None)
         if book is not None:
