@@ -20,7 +20,8 @@ Tradewind's own.
   is closed at that day's settlement (a forced close, fee charged);
 * ``FutureChain``, ``RollOnDate``, ``RollOnVolume``, ``Roller``: which contract to hold, and
   the roll as two real orders (close the old contract, open the next), each paying its fee
-  and slippage;
+  and slippage; the rules hold only the months of the root's liquid cycle
+  (``LIQUID_CYCLES``, ``liquid_cycle``), never the thin serial months;
 * ``continuous``: the back-adjusted series of a chain for the signals (``ratio``,
   ``difference`` or ``none``); ``ContinuousData``, its feed, which cannot be traded;
 * ``add_futures``: one ``FutureData`` per contract of a daily table, the expiries handled by
@@ -47,6 +48,60 @@ from .securities import ACCOUNT_CURRENCY, SecurityId, SymbolProperties, Timestam
 RATIO, DIFFERENCE, NONE = "ratio", "difference", "none"
 LIQUIDATE, RECORD = "liquidate", "record"
 RAISE, CLOSE = "raise", "close"
+MONTH_CODES = "FGHJKMNQUVXZ"       # January ... December, the exchanges' letters
+ALL_MONTHS = "all"
+
+# The delivery months a position rolls through, per root (spec/09 § 6.1): the months the
+# exchange names as its active or listed cycle in the contract specifications it publishes.
+# Gold lists a contract every month near the front, but its liquidity sits in the
+# even-month cycle; a roll on volume through every listed month walks through the serial
+# months and pays a roll for each. A root that is not here rolls through every month.
+# Overridable: edit this mapping, or pass ``cycle=`` to ``RollOnDate`` / ``RollOnVolume``.
+LIQUID_CYCLES: dict[str, str] = {
+    # NYMEX / COMEX metals
+    "GC": "GJMQVZ", "MGC": "GJMQVZ", "SI": "HKNUZ", "SIL": "HKNUZ", "HG": "HKNUZ", "MHG": "HKNUZ",
+    "PL": "FJNV", "PA": "HMUZ",
+    # NYMEX energy: every month
+    "CL": ALL_MONTHS, "MCL": ALL_MONTHS, "QM": ALL_MONTHS, "BZ": ALL_MONTHS, "HO": ALL_MONTHS,
+    "RB": ALL_MONTHS, "NG": ALL_MONTHS, "QG": ALL_MONTHS,
+    # CBOT grains and oilseeds
+    "ZC": "HKNUZ", "ZW": "HKNUZ", "KE": "HKNUZ", "ZO": "HKNUZ", "ZS": "FHKNQUX", "ZR": "FHKNUX",
+    "ZM": "FHKNQUVZ", "ZL": "FHKNQUVZ",
+    # CME livestock and dairy
+    "LE": "GJMQVZ", "HE": "GJKMNQVZ", "GF": "FHJKQUVX", "DC": ALL_MONTHS,
+    # CME equity indices, Treasuries, currencies: the quarterly cycle
+    "ES": "HMUZ", "MES": "HMUZ", "NQ": "HMUZ", "MNQ": "HMUZ", "YM": "HMUZ", "MYM": "HMUZ",
+    "RTY": "HMUZ", "M2K": "HMUZ", "EMD": "HMUZ", "NKD": "HMUZ",
+    "ZT": "HMUZ", "ZF": "HMUZ", "ZN": "HMUZ", "TN": "HMUZ", "ZB": "HMUZ", "UB": "HMUZ",
+    "6A": "HMUZ", "6B": "HMUZ", "6C": "HMUZ", "6E": "HMUZ", "6J": "HMUZ", "6S": "HMUZ",
+    "6N": "HMUZ", "6M": "HMUZ", "SR3": "HMUZ",
+    # monthly cycles
+    "ZQ": ALL_MONTHS, "BTC": ALL_MONTHS, "MBT": ALL_MONTHS, "ETH": ALL_MONTHS, "MET": ALL_MONTHS,
+}
+
+
+def liquid_cycle(root: str, cycle=None) -> str:
+    """The month letters ``root`` rolls through: ``cycle`` when it is a string (``"all"`` for
+    every month), its entry when it is a mapping by root, else ``LIQUID_CYCLES``; a root
+    found nowhere rolls through every month."""
+    if isinstance(cycle, str):
+        months = cycle
+    elif isinstance(cycle, Mapping) and root in cycle:
+        months = cycle[root]
+    else:
+        months = LIQUID_CYCLES.get(root, ALL_MONTHS)
+    if months == ALL_MONTHS:
+        return MONTH_CODES
+    months = str(months).upper()
+    bad = set(months) - set(MONTH_CODES)
+    if bad or not months:
+        raise ValueError(f"{root}: a cycle is month letters among {MONTH_CODES} or 'all', got {months!r}")
+    return months
+
+
+def _in_cycle(contract: "FutureContract", months: str) -> bool:
+    code = contract.month_code
+    return code is None or code in months         # a contract whose month is unknown is kept
 
 
 INTRADAY_REFUSED = (
@@ -95,6 +150,7 @@ class FutureContract:
     maintenance_margin: float | None = None
     currency: str = ACCOUNT_CURRENCY
     first_trade_date: _dt.date | None = None
+    delivery_month: int | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "last_trade_date", _as_date(self.last_trade_date))
@@ -108,6 +164,21 @@ class FutureContract:
             object.__setattr__(self, "maintenance_margin", float(self.initial_margin))
         if self.maintenance_margin > self.initial_margin:
             raise ValueError(f"{self.symbol}: the maintenance margin exceeds the initial margin")
+        if self.delivery_month is not None and not 1 <= int(self.delivery_month) <= 12:
+            raise ValueError(f"{self.symbol}: the delivery month is 1 to 12")
+
+    @property
+    def month_code(self) -> str | None:
+        """The delivery month as the exchanges' letter (F for January ... Z for December):
+        from ``delivery_month`` when given, else read from the symbol (root, letter, year
+        digits: ``GCM23``); ``None`` when neither tells."""
+        if self.delivery_month is not None:
+            return MONTH_CODES[int(self.delivery_month) - 1]
+        sym, root = self.symbol, self.root
+        if sym.startswith(root) and len(sym) > len(root) + 1 and sym[len(root)] in MONTH_CODES \
+                and sym[len(root) + 1:].isdigit():
+            return sym[len(root)]
+        return None
 
     def margin(self, kind: str = "initial", day=None) -> float:
         """Margin per contract, ``"initial"`` or ``"maintenance"``. Fixed per root for now:
@@ -575,14 +646,18 @@ class FutureExpiries:
 
 @dataclass(frozen=True, slots=True)
 class RollOnDate:
-    """Hold the nearest contract whose last trading date is more than ``days_before``
-    calendar days away (the rule of the rolled series of the catalogue: 7 days)."""
+    """Hold the nearest contract of the root's liquid cycle (``liquid_cycle``) whose last
+    trading date is more than ``days_before`` calendar days away (the rule of the rolled
+    series of the catalogue: 7 days). ``cycle``: ``None`` for the root's entry of
+    ``LIQUID_CYCLES``, month letters (``"GJMQVZ"``), ``"all"``, or a mapping by root."""
 
     days_before: int = 7
+    cycle: Any = None
 
     def choose(self, chain: FutureChain, day: _dt.date, current: FutureContract | None) -> FutureContract | None:
+        months = liquid_cycle(chain.root, self.cycle)
         for c in chain.contracts:
-            if (c.last_trade_date - day).days > self.days_before and (
+            if (c.last_trade_date - day).days > self.days_before and _in_cycle(c, months) and (
                     c.first_trade_date is None or c.first_trade_date <= day):
                 return c
         return None
@@ -590,18 +665,21 @@ class RollOnDate:
 
 @dataclass(frozen=True, slots=True)
 class RollOnVolume:
-    """Move to the next contract on the first bar its volume exceeds the held contract's
-    (read on that bar's close, traded at the next open; never back), and in any case once
-    the held contract is within ``days_before`` calendar days of its last trading date.
-    The default, 5, leaves a session to fill the roll before the last trading date across a
-    weekend and a holiday; a rule that decides on the last trading day itself fills after it,
-    and the position meets its expiry (``FutureExpiryError`` by default)."""
+    """Move to the next contract of the root's liquid cycle on the first bar its volume
+    exceeds the held contract's (read on that bar's close, traded at the next open; never
+    back), and in any case once the held contract is within ``days_before`` calendar days of
+    its last trading date. The default, 5 days, leaves a session to fill the roll before the last
+    trading date across a weekend and a holiday; a rule that decides on the last trading day
+    itself fills after it, and the position meets its expiry (``FutureExpiryError`` by
+    default). ``cycle`` as for ``RollOnDate``: the serial months outside it are never held."""
 
     days_before: int = 5
+    cycle: Any = None
 
     def choose(self, chain: FutureChain, day: _dt.date, current: FutureContract | None) -> FutureContract | None:
+        months = liquid_cycle(chain.root, self.cycle)
         live = [c for c in chain.contracts if (c.last_trade_date - day).days > self.days_before
-                and (c.first_trade_date is None or c.first_trade_date <= day)]
+                and _in_cycle(c, months) and (c.first_trade_date is None or c.first_trade_date <= day)]
         if not live:
             return None
         if current is None or current not in live:
@@ -655,7 +733,9 @@ class FutureChain:
         return float(feed.volume[0])
 
     def front(self, day, days_before: int = 0) -> FutureContract | None:
-        return RollOnDate(days_before).choose(self, _as_date(day), None)
+        """The nearest listed contract more than ``days_before`` days from its last trading
+        date, in any month (not only the liquid cycle)."""
+        return RollOnDate(days_before, cycle=ALL_MONTHS).choose(self, _as_date(day), None)
 
 
 @dataclass(slots=True)
@@ -895,6 +975,15 @@ def _adjust(rows, adjust: str) -> pd.DataFrame:
     return out.drop(columns="segment").set_index("date")
 
 
+def _delivery_month(rows: pd.DataFrame) -> int | None:
+    """The contract's ``delivery_month`` column when the table has one (else ``None``: the
+    month is read from the symbol)."""
+    if "delivery_month" not in rows:
+        return None
+    value = rows["delivery_month"].iloc[0]
+    return int(value) if pd.notna(value) else None
+
+
 class _TableChain(FutureChain):
     """A chain read from a table (no feeds): volumes from the table's rows."""
 
@@ -906,7 +995,7 @@ class _TableChain(FutureChain):
             first = r0["first_trade_date"] if "first_trade_date" in g and pd.notna(
                 r0.get("first_trade_date")) else firsts[sym]
             contracts.append(FutureContract(root, str(sym), r0["last_trade_date"], 1.0,
-                                            first_trade_date=first))
+                                            first_trade_date=first, delivery_month=_delivery_month(g)))
         super().__init__(root, contracts)
         self._vol = t.set_index(["date", "symbol"])["volume"]
         self.day = None
@@ -974,7 +1063,8 @@ def add_futures(engine, table: pd.DataFrame, specs: Mapping[str, FutureSpec], ro
             first = r0["first_trade_date"] if "first_trade_date" in rows and pd.notna(
                 r0.get("first_trade_date")) else None
             contract = FutureContract(root, str(sym), r0["last_trade_date"], spec.multiplier, spec.tick_size,
-                                      spec.initial_margin, spec.maintenance_margin, spec.currency, first)
+                                      spec.initial_margin, spec.maintenance_margin, spec.currency, first,
+                                      _delivery_month(rows))
             frame = rows.set_index("date")[["open", "high", "low", "close", "volume"]].astype(float)
             feed = FutureData(dataname=frame, contract=contract)
             engine.adddata(feed, name=str(sym))

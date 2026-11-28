@@ -90,12 +90,13 @@ A position closed before its last trading date, or rolled, meets no expiry.
 
 ## 6. Explicit rolls (`FutureChain`, `RollOnDate`, `RollOnVolume`, `Roller`)
 
-* `RollOnDate(days_before=7)`: hold the nearest contract whose last trading date is more
-  than `days_before` calendar days away (the rule of the catalogue's rolled series,
-  data-api #81).
-* `RollOnVolume(days_before=5)`: move to the next contract on the first bar its volume
-  exceeds the held one's, never back; in any case once the held contract is within
-  `days_before` days of its last trading date. The days are calendar days and the roll
+* `RollOnDate(days_before=7, cycle=None)`: hold the nearest contract **of the root's liquid
+  cycle** (§ 6.1) whose last trading date is more than `days_before` calendar days away (the
+  rule of the catalogue's rolled series, data-api #81).
+* `RollOnVolume(days_before=5, cycle=None)`: move to the next contract **of the liquid
+  cycle** on the first bar its volume exceeds the held one's, never back; in any case once
+  the held contract is within `days_before` days of its last trading date. A contract with
+  no bar on the day has no volume to compare (NaN): it neither triggers nor blocks a roll. The days are calendar days and the roll
   fills at the next open: the default leaves a session before a Monday last trading date
   across a weekend and a holiday (2 days would decide on the Monday itself and fill after
   it, which § 5 refuses).
@@ -105,6 +106,60 @@ A position closed before its last trading date, or rolled, meets no expiry.
   Each pays its fee and its slippage; the cost of the roll is what those fills cost, never
   an adjustment of a price series. `Roller.rolls` (and `broker.futures.rolls`) list them.
   No new order while earlier ones are open.
+
+### 6.1 Liquid cycles (2026-11-28)
+
+A root lists contracts in more months than it trades. Gold lists every month near the
+front, but its volume sits in February, April, June, August, October and December; a rule
+that compares the held contract only with the next listed one walks through the serial
+months, each thinly traded, and pays a roll for each. Measured on the catalogue's gold
+(2017-04 to 2026-11, one contract held on `RollOnVolume`): 106 rolls, every month of the
+year, against 57 (5.9 a year, the six months of the cycle) once restricted.
+
+Both rules therefore hold only contracts whose delivery month is in the root's **liquid
+cycle**. The month of a contract is `FutureContract.delivery_month` (the table's
+`delivery_month` column when it has one) or, failing that, the letter after the root in the
+symbol (`GCM23` -> `M`); a contract whose month is unknown is kept. `cycle=None` reads
+`tradewind.futures.LIQUID_CYCLES[root]`, a root absent from it rolls through every month;
+`cycle` may also be month letters (`"GJMQVZ"`), `"all"`, or a mapping by root (falling back
+to the table). `LIQUID_CYCLES` itself can be edited. `FutureChain.front` is the nearest
+listed contract in any month.
+
+The table, from the contract specifications the exchanges publish (CME Group: COMEX,
+NYMEX, CBOT, CME listing schedules and their active months):
+
+| roots | cycle | months |
+|---|---|---|
+| GC, MGC (gold), LE (live cattle) | G J M Q V Z | Feb Apr Jun Aug Oct Dec |
+| SI, SIL (silver), HG, MHG (copper) | H K N U Z | Mar May Jul Sep Dec |
+| PL (platinum) | F J N V | Jan Apr Jul Oct |
+| PA (palladium) | H M U Z | Mar Jun Sep Dec |
+| CL, MCL, QM, BZ, HO, RB, NG, QG (energy), DC (Class III milk), ZQ (30-day fed funds), BTC, MBT, ETH, MET | every month | |
+| ZC (corn), ZW (wheat), KE (KC wheat), ZO (oats) | H K N U Z | Mar May Jul Sep Dec |
+| ZS (soybeans) | F H K N Q U X | Jan Mar May Jul Aug Sep Nov |
+| ZR (rough rice) | F H K N U X | Jan Mar May Jul Sep Nov |
+| ZM (soybean meal), ZL (soybean oil) | F H K N Q U V Z | Jan Mar May Jul Aug Sep Oct Dec |
+| HE (lean hogs) | G J K M N Q V Z | Feb Apr May Jun Jul Aug Oct Dec |
+| GF (feeder cattle) | F H J K Q U V X | Jan Mar Apr May Aug Sep Oct Nov |
+| ES, MES, NQ, MNQ, YM, MYM, RTY, M2K, EMD, NKD (equity indices); ZT, ZF, ZN, TN, ZB, UB (Treasuries); 6A, 6B, 6C, 6E, 6J, 6S, 6N, 6M (currencies); SR3 | H M U Z | quarterly |
+
+### 6.2 A contract that stops printing before its last trading date (PLJ23)
+
+The catalogue's daily table has a row only for a session with a trade. NYMEX platinum
+April 2023 (`PLJ23`, last trading date 2023-04-26, the third last business day of the
+month, as the exchange's rule gives it; no holiday in the week) traded one lot a day into
+April and nothing on its last four sessions (21, 24, 25 and 26 April): no row, in the
+source as in the table. The date and the rows are right; the rule was not. Comparing the
+held contract only with the next listed one, the serial May (`PLK23`, a lot on a few
+days, no bar on most), it never rolled on volume (a missing bar compares as NaN), held
+April into its delivery month, and the forced roll five days before the end was placed on
+a contract that printed no more bar: its closing order never filled, and the run stopped
+at the expiry (`FutureExpiryError`). On platinum's cycle (F J N V) the next contract is
+July, which out-trades April from mid-March: rolled weeks before (test
+`test_contract_that_stops_printing_is_rolled_in_time_on_the_cycle`, and the catalogue's
+platinum 2017-2026 runs through with 38 rolls and no forced close). A roll is never filled
+on a bar a contract does not have: a position in a contract that stops trading before a
+rule leaves it still meets its expiry, by design (§ 5).
 
 ## 7. Continuous series for the signals (`continuous`, `ContinuousData`)
 
@@ -136,7 +191,7 @@ initial_margin, maintenance_margin, commission, currency)}, at_expiry="raise")` 
 `FutureData` per contract, its commission scheme, the expiries under the `at_expiry`
 policy (§ 5), and returns the `FutureChain` of each root.
 
-## 9. Tests (synthetic, `tests/test_futures.py`, 16)
+## 9. Tests (synthetic, `tests/test_futures.py`, 16; `tests/test_futures_cycle.py`, 4)
 
 P&L with a multiplier of 1 000 and the daily variation adding up to the realised P&L;
 the settlement column as the mark; the initial margin refusing a third contract; the margin
@@ -149,7 +204,8 @@ the cent; a volume roll decided on the right bar; ratio and difference series ag
 contracts' own returns and point changes; the continuous feed refusing orders; WTI April
 2020 -- a position held through -37.63 marked and closed by force without a NaN, the
 difference series finite, the ratio series refused; intraday tables and feeds refused; the
-`margin` reader.
+`margin` reader. The cycles (§ 6.1): the month of a contract and the lookup; serial months
+skipped by both rules and held again with `cycle="all"`; the platinum shape of § 6.2.
 
 ## 10. Decisions (Édouard, 2026-11-27)
 
