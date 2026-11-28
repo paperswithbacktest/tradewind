@@ -95,6 +95,7 @@ class Order:
     _tw_waiting = False
     # the members of a one-cancels-others group share one list (``oco=``)
     _tw_oco: list | None = None
+    _tw_spread = None                   # a futures all-or-none group (spec/09 § 11.3)
 
     def __init__(self, owner, data, size, price=None, plimit=None, exectype=None, valid=None,
                  ordtype=None, tradeid=0, info=None, **kwargs):
