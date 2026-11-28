@@ -1,6 +1,7 @@
 # 09. Futures: contracts, margin, daily settlement, expiry, explicit rolls, continuous series
 
-Proposal and first implementation, 2026-11-27 (`src/tradewind/futures.py`,
+Proposal and first implementation, 2026-11-27; several contracts of one root at once
+(§ 11), 2026-11-29 (`src/tradewind/futures.py`,
 `tests/test_futures.py`). Concepts read from QuantConnect Lean's public documentation
 (Future securities, their margin model, continuous contracts and their adjustment modes);
 the code is Tradewind's own. No real chain is published yet: every test runs on synthetic
@@ -105,7 +106,8 @@ A position closed before its last trading date, or rolled, meets no expiry.
   placed on this bar and filled at the next open: close the old contract, open the new.
   Each pays its fee and its slippage; the cost of the roll is what those fills cost, never
   an adjustment of a price series. `Roller.rolls` (and `broker.futures.rolls`) list them.
-  No new order while earlier ones are open.
+  No new order while earlier ones are open. A `Roller` can also hold several contracts of
+  its root at once, by leg (§ 11).
 
 ### 6.1 Liquid cycles (2026-11-28)
 
@@ -191,7 +193,7 @@ initial_margin, maintenance_margin, commission, currency)}, at_expiry="raise")` 
 `FutureData` per contract, its commission scheme, the expiries under the `at_expiry`
 policy (§ 5), and returns the `FutureChain` of each root.
 
-## 9. Tests (synthetic, `tests/test_futures.py`, 16; `tests/test_futures_cycle.py`, 4)
+## 9. Tests (synthetic, `tests/test_futures.py`, 16; `tests/test_futures_cycle.py`, 4; `tests/test_futures_multi.py`, 13, § 11)
 
 P&L with a multiplier of 1 000 and the daily variation adding up to the realised P&L;
 the settlement column as the mark; the initial margin refusing a third contract; the margin
@@ -235,3 +237,106 @@ The four questions of the first draft, answered "recommendations 1 to 4: ok".
    stock or option positions in the same account are not collateral (no cross-margining,
    no haircut table). Enough for the catalogue's futures strategies, which hold futures
    alone; documented on `FuturesMargin` and `add_futures`.
+
+## 11. Several contracts of one root at once (2026-11-29)
+
+Édouard's go-ahead of 2026-11-28: a strategy may hold several delivery months of one root
+together -- the index roll spread over several days (the S&P GSCI rolls a fifth of each
+position a day, from the fifth to the ninth business day of the month, as the index
+methodology publishes it), calendar spreads (long one month, short another: the exchanges
+quote and margin them as one instrument), curve trades on ranks 1 and 2. What § 6 gave was
+one contract per root through the `Roller`: `target(n)` closes every other contract of the
+chain. The ledger never had that limit.
+
+### 11.1 Positions, margin, settlement and expiry are per contract
+
+Every contract is its own `FutureData` feed and its own security: one position, one
+settlement reference, one variation margin a day, one expiry. Nothing in § 3 to § 5 is
+keyed by root. So, with two contracts of a root held:
+
+* each fill moves only its contract's unsettled P&L (§ 3); the initial and maintenance
+  margins of the book are the sum over contracts of `|q| x margin` -- a calendar spread is
+  margined as its two outright legs (§ 11.4);
+* each contract settles at its own bar (§ 4), and the margin call cuts every contract of
+  the book pro rata, legs included;
+* each contract meets its own expiry (§ 5): the near leg of a spread held to its last
+  trading date stops the run under `at_expiry="raise"`, or is closed by force under
+  `"close"`; the far leg is not touched.
+
+Tested: `test_two_contracts_of_a_root_are_two_positions`,
+`test_expiry_of_one_leg_still_stops_the_run_by_default`, `test_margin_requirement_sums_the_legs`.
+
+### 11.2 Ranks: `RollOnDate(rank=k)`, `RollOnVolume(rank=k)`
+
+Both rules take `rank` (default 1, the rule of § 6). `RollOnDate(days_before, cycle,
+rank=k)` holds the k-th contract of the cycle whose last trading date is more than
+`days_before` days away. `RollOnVolume(..., rank=k)` holds the contract `k - 1` places after
+the one the rank-1 rule holds, in the same cycle; the front is read back from the contract
+the rank held on the previous bar (`k - 1` places before it), so the rule stays stateless
+and every rank rolls on the bar the front rolls. A rank beyond the listed contracts is
+`None` (nothing held for it). A rank-1 rule compares and prints as before
+(`RollOnDate(days_before=7, cycle=None)`); `continuous(table, RollOnDate(rank=2))` is the
+second-month series.
+
+### 11.3 The `Roller` with legs; all-or-none groups
+
+`Roller(strategy, chain, legs={"near": RollOnDate(rank=1), "far": RollOnDate(rank=2)})`.
+A leg is a rule (anything with `choose`) or a fixed contract (`FutureContract` or symbol).
+
+* `target({"near": -1, "far": 1})` holds those quantities in the contracts the legs pick on
+  this bar; `target({"CLM0": 8, "CLN0": 2})` holds named contracts (with or without legs).
+  A mapping target holds exactly what it names in the chain: every other contract of the
+  root is closed. `target(n)` with a number is § 6 unchanged; on a `Roller` with legs it
+  raises `ValueError` (which leg?).
+* Orders are **netted per contract**: two legs landing on one contract make one order
+  (near rolling into the month the far leg leaves: one order of the difference). The
+  orders that reduce a position are placed first, so the batch check of phase 5 sees the
+  margin they free before the margin the others block.
+* A leg whose contract changes with a position before and after is a `Roll` of that leg
+  (`Roll.leg`), whose `orders` are the orders on its two contracts.
+* `active_legs()` gives the contract of each leg on this bar (a strategy pins them at the
+  start of a gradual roll; the Goldman test does).
+* No new order while earlier ones are open, as in § 6.
+
+`target(..., link=True)` and `calendar_spread(strategy, near, far, quantity, chain=None)`
+place their orders as one **all-or-none group** (`CalendarSpread`). `calendar_spread` buys
+`quantity` of the near contract and sells as many of the far one (a negative quantity sells
+the spread), the exchanges' convention for buying and selling a calendar spread. The group:
+
+* phase 5: the first leg checked asks the initial margin and the fees of every leg
+  together, against the running cash and the initial margin of the open book; refused,
+  every leg is refused (Margin) and the group consumes no running cash; accepted, each leg
+  consumes its own margin and fee as an outright order;
+* phase 6: the first leg to fill checks the legs still to fill, at this bar's open, against
+  the cash and the book's initial margin; refused, no leg fills (Margin);
+* a leg whose contract has no bar at the open waits, as any market order (§ 6.2): the group
+  is then `legged` (one leg filled, not the other) until it prints. Not cancelled: the
+  table has no row for a session without a trade, and a legged spread is what a market
+  order in a contract that does not trade gives.
+
+### 11.4 What is not modelled
+
+* **Spread margin credits.** Exchanges margin a calendar spread below its two outright
+  legs. Margins stay fixed per root and per contract (§ 10.2); a credit would go through
+  `FutureContract.margin` and the book's `requirement` once a reference table gives one.
+* **Exchange-listed spread instruments.** A spread here is two orders on two contracts,
+  each filled at its own open with its own fee and slippage, never one order at a quoted
+  spread price.
+
+### 11.5 Compatibility
+
+A strategy that holds one contract per root does exactly what it did: the rank-1 rules,
+`Roller(strategy, chain, rule).target(n)` and every ledger path are unchanged, and the
+order attribute the groups use (`_tw_spread`) is `None` on every other order.
+`tools/nav_parity.py` (83 runs, 12 129 marks, 40 175 orders) is identical bit for bit to
+`main` (`24e4642`); the similarity gate passes unchanged (19 allowed, 0 new).
+
+Tests (`tests/test_futures_multi.py`): the rank-1 repr and the rank check; the k-th
+contract by date; rank 2 on volume rolling on the bar the front does, with the netted
+order; two contracts as two positions (settlement, forced close of one, margin);
+the expiry of one leg stopping the run; the margin adding the legs; the **Goldman-style
+roll** -- ten contracts moved from rank 1 to rank 2 a fifth a day over five days, two
+orders a day, the margin constant and the account reconciled to the cent; a calendar
+spread margined as outrights and its P&L; the group refused at acceptance, and at the fill
+(an earlier order filling first in the same pass); a linked `Roller` target; argument
+checks.
