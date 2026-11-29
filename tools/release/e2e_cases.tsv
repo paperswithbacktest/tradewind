@@ -1,0 +1,12 @@
+# End-to-end cases of a Tradewind release with pwb-toolbox (tools/release/e2e.py): one real
+# papers card per asset class, run through the papers harness exactly as the catalogue runs it.
+# Columns (tab-separated): class, papers ref (resolved to a commit at run time), strategy path,
+# whether the reference engine can run it too (futures need tradewind.futures: Tradewind only).
+#
+# class	papers_ref	strategy	backtrader
+stocks	origin/main	published/a_closed_form_solution_for_optimal_mean_reverting_trading_strategies/strategy.py	yes
+etfs	origin/main	published/the_optimism_cycle_sell_in_may/strategy.py	yes
+forex	origin/main	published/current_account_uncertainty_and_currency_premia/strategy.py	yes
+crypto	origin/main	published/how_to_design_a_simple_multi_timeframe_trend_strategy_on_bitcoin/strategy.py	yes
+futures	origin/feat/commodities-on-futures	published/an_anatomy_of_commodity_futures_risk_premia/strategy.py	no
+futures-ranks	origin/feat/commodities-on-futures	published/limits_to_arbitrage_and_commodity_index_investment_front_running_the_goldman_roll/strategy.py	no
