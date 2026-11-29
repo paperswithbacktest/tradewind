@@ -143,8 +143,8 @@ year: `symbol`, `year`, `spread_bps`, `lambda_bps`, `roll_bps`, ...):
 ## 5. What stays unchanged
 
 No default changes. `tools/nav_parity.py`: 83 runs (12 129 marks, 40 175 orders) identical
-bit for bit to `main` (`912fcd2`); the similarity gate passes (19 allowed, 0 new); 581 tests
-pass, 5 skipped.
+bit for bit to `main` (`912fcd2`); the similarity gate passes (19 allowed, 0 new); 587 tests
+pass, 5 skipped (with § 2.2-2.3; same parity and similarity after them).
 
 Real data (2026-11-30): CL held one contract rolled on volume, 2019-01 to 2020-02, from the
 published daily futures table: 14 rolls; with the oracle profile the rolls cost nothing,
