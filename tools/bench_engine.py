@@ -29,17 +29,30 @@ classes, written against the compatible API (``Cerebro``, ``setcash``): run it *
 oracle's own environment** (backtrader installed there, never in Tradewind's), for the
 reference benchmark of spec/03 (``tools/bench_reference.sh``). Each scenario's final value
 is recorded, so the two engines' runs can be checked equal as well as timed.
+
+Each scenario runs in a fresh process (``--in-process`` to keep one), which records:
+
+* ``rss_bars_mb``: the resident high-water mark once the bars are built, before any run;
+* ``rss_peak_mb`` / ``rss_run_mb``: the high-water mark after the timed runs, and what the
+  runs added to it (the engine's memory on top of the input DataFrames);
+* ``nav`` and ``cash``: the account value and the cash after every ``next()``, from one more
+  run outside the timing (``--no-nav`` skips it), with ``nav_sha256``, so the report compares
+  the two engines bar by bar and not only at the end.
 """
 
 from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
 import math
 import os
+import subprocess
 import sys
+import tempfile
 import time
+import types
 
 import numpy as np
 import pandas as pd
@@ -154,7 +167,25 @@ SCENARIOS = {"idle": Idle, "rebalance": Rebalance, "daily": Daily, "notified": N
              "indicators": Indicators}
 
 
-def run_once(strategy, fr, profile=None):
+def recording(strategy, nav, cash):
+    """``strategy`` with its account value and its cash appended to ``nav`` and ``cash`` after
+    each ``next()``: the check run, kept out of the timed runs, whose series are compared bar
+    by bar between the two engines (``bench_report.py``). Equal cash with a value apart in its
+    last bits is the known residual of the marked value (spec/02, ``cash + t``)."""
+    def body(ns):
+        def next(self):
+            strategy.next(self)
+            nav.append(self.broker.getvalue())
+            cash.append(self.broker.getcash())
+
+        ns["next"] = next
+
+    return types.new_class(strategy.__name__ + "Nav", (strategy,), exec_body=body)
+
+
+def run_once(strategy, fr, profile=None, nav=None, cash=None):
+    if nav is not None:
+        strategy = recording(strategy, nav, cash)
     engine = getattr(tw, "Engine", None) or tw.Cerebro
     engine = engine(stdstats=False)
     for i, f in enumerate(fr):
@@ -168,6 +199,39 @@ def run_once(strategy, fr, profile=None):
     engine.run()
     elapsed = time.perf_counter() - t0
     return elapsed, engine.broker.getvalue()
+
+
+def peak_rss_mb() -> float:
+    """The process's resident high-water mark, MB (``ru_maxrss``: bytes on macOS, KB on Linux)."""
+    import resource
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / 2**20 if sys.platform == "darwin" else peak / 2**10
+
+
+def nav_digest(nav) -> str:
+    return hashlib.sha256(np.asarray(nav, dtype=np.float64).tobytes()).hexdigest()
+
+
+def one_scenario(name, args, n_bars):
+    """One scenario in this process (a fresh one per scenario, so its memory is its own):
+    the bars, ``--repeat`` timed runs, then one check run recording the value at every bar."""
+    fr = frames(args.symbols, n_bars)
+    gc.collect()
+    base = peak_rss_mb()
+    cls = SCENARIOS[name]
+    times, value = [], None
+    for _ in range(args.repeat):
+        t, value = run_once(cls, fr, args.profile)
+        times.append(t)
+    peak = peak_rss_mb()
+    out = {"seconds": min(times), "all_seconds": times, "final_value": value,
+           "rss_bars_mb": base, "rss_peak_mb": peak, "rss_run_mb": max(0.0, peak - base)}
+    if not args.no_nav:
+        nav, cash = [], []
+        _, check_value = run_once(cls, fr, args.profile, nav=nav, cash=cash)
+        out.update(nav=nav, cash=cash, nav_sha256=nav_digest(nav), check_final_value=check_value)
+    return out
 
 
 def machine():
@@ -189,8 +253,16 @@ def machine():
         version = tw.__version__
     except AttributeError:
         version = "?"
-    return {"cpu": cpu, "cores": os.cpu_count(), "os": platform.platform(), "python": platform.python_version(),
+    info = {"cpu": cpu, "cores": os.cpu_count(), "os": platform.platform(), "python": platform.python_version(),
             "numpy": np.__version__, "pandas": pd.__version__, "engine_version": str(version)}
+    if ENGINE == "tradewind":
+        # the version string moves only at a release: the commit says which code was timed
+        src = os.path.dirname(os.path.dirname(os.path.abspath(tw.__file__)))
+        res = subprocess.run(["git", "-C", src, "rev-parse", "--short", "HEAD"], capture_output=True,
+                             text=True, check=False)
+        if res.returncode == 0:
+            info["engine_commit"] = res.stdout.strip()
+    return info
 
 
 def main():
@@ -206,25 +278,47 @@ def main():
                    "the default is the oracle's")
     p.add_argument("--engine", choices=("tradewind", "backtrader"), default="tradewind",
                    help="backtrader: the reference engine, in the oracle's environment only")
+    p.add_argument("--no-nav", action="store_true",
+                   help="skip the check run that records the value at every bar")
+    p.add_argument("--in-process", action="store_true",
+                   help="run every scenario in this process (faster to start; memory not per scenario)")
+    p.add_argument("--child", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--child-out", default=None, help=argparse.SUPPRESS)
     args = p.parse_args()
     n_bars = args.bars or round(252 * args.years)
-    fr = frames(args.symbols, n_bars)
+    if args.child:
+        with open(args.child_out, "w") as fh:
+            json.dump(one_scenario(args.child, args, n_bars), fh)
+        return
     cells = args.symbols * n_bars
     out = {"symbols": args.symbols, "bars": n_bars, "engine": ENGINE, "repeat": args.repeat,
            "machine": machine()}
     for name in args.scenarios.split(","):
-        cls = SCENARIOS[name]
-        times, value = [], None
-        for _ in range(args.repeat):
-            t, value = run_once(cls, fr, args.profile)
-            times.append(t)
-        best = min(times)
-        out[name] = {"seconds": best, "us_per_security_bar": best / cells * 1e6, "final_value": value}
+        if args.in_process:
+            res = one_scenario(name, args, n_bars)
+        else:
+            # a fresh process per scenario: its resident peak is that scenario's alone
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "out.json")
+                cmd = [sys.executable, os.path.abspath(__file__), "--engine", ENGINE,
+                       "--symbols", str(args.symbols), "--bars", str(n_bars),
+                       "--repeat", str(args.repeat), "--child", name, "--child-out", path]
+                if args.profile:
+                    cmd += ["--profile", args.profile]
+                if args.no_nav:
+                    cmd.append("--no-nav")
+                subprocess.run(cmd, check=True)
+                with open(path) as fh:
+                    res = json.load(fh)
+        best = res["seconds"]
+        res["us_per_security_bar"] = best / cells * 1e6
+        out[name] = res
         print(f"{name:10s} {args.symbols} x {n_bars}: {best:7.2f} s, "
-              f"{best / cells * 1e6:.3f} us per security-bar, final value {value!r}")
+              f"{best / cells * 1e6:.3f} us per security-bar, final value {res['final_value']!r}, "
+              f"peak RSS {res['rss_peak_mb']:.0f} MB (+{res['rss_run_mb']:.0f} MB over the bars)")
     if args.json:
         with open(args.json, "w") as fh:
-            json.dump(out, fh, indent=1)
+            json.dump(out, fh, separators=(",", ":"))  # compact: the series are long
 
 
 if __name__ == "__main__":
