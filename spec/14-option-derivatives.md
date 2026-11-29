@@ -16,7 +16,7 @@ future options. The code is Tradewind's own; no backtrader source was read (`CLE
 | | before (spec/06, spec/09) | added here |
 |---|---|---|
 | multiplier | options (100, or the table's `shares_per_contract`) and futures | -- |
-| margin | futures: initial and maintenance per contract, daily settlement, margin calls | short options: the strategy-based requirement, opt-in (§ 2) |
+| margin | futures: initial and maintenance per contract, daily settlement, margin calls | short options: the strategy-based requirement with covers and spread offsets, all-or-none spread orders, a daily margin call; opt-in (§ 2) |
 | expiry | options: exercise by exception (0.01), assignment in full, physical or cash, PM settlement; futures: no delivery, `at_expiry` | options on futures deliver futures (§ 3); AM settlement at the next open (§ 3.2) |
 | roll | two orders, each with its fee and slippage | checked against the published futures cost table (§ 4); `set_models` keeps a futures contract's margin (§ 4) |
 
@@ -37,8 +37,11 @@ option of the account, this one included. Buying, reducing and closing never ask
   the spot for a call and the strike for a put. `EQUITY` = (20 %, 10 %), `BROAD_INDEX` =
   (15 %, 10 %). The market value is the option's last close (its check price at the batch,
   its fill price at the fill); the spot is the underlying's last close.
-* **Covered calls.** Long shares of the underlying cover short calls, `multiplier` shares a
-  contract, in the order of the securities; a covered contract needs nothing.
+* **Covers.** Long shares of the underlying cover short calls, short shares cover short
+  puts, `multiplier` shares a contract, in the order of the securities; a covered contract
+  needs nothing (stock underlyings only).
+* **Spreads** (§ 2.2). A short option paired with a long one of the same underlying, type
+  and multiplier expiring no earlier needs its maximum loss only.
 * **Options on futures.** Per uncovered short contract: its market value plus the initial
   margin of the futures contracts it would deliver. A conservative bound: an exchange's
   portfolio margin of a far out-of-the-money option is lower. No such table is published.
@@ -47,10 +50,46 @@ option of the account, this one included. Buying, reducing and closing never ask
   batch's running cash. A reversal from long to short whose short part does not fit fills
   its closing part only. `maintenance_margin` / `initial_margin` give the requirement to a
   profile's margin-call model.
-* **Not modelled.** No margin call on short options between orders (a requirement that
-  grows with the market is enforced at the next order on an option); no spread or straddle
-  offsets (a vertical spread is margined as its short leg alone); cash is the only
-  collateral, as for futures (spec/09 § 10.4).
+* **Not modelled.** Cash is the only collateral, as for futures (spec/09 § 10.4); no
+  portfolio (risk-based) margin; a straddle or strangle is margined as its two short legs
+  (the exchanges' "greater of the two legs plus the other's value" is not applied);
+  early assignment of a spread's short leg is not modelled.
+
+### 2.2 Spreads and the all-or-none group (`account_requirement`, `option_spread`)
+
+The public rule for a spread: the long option is paid in full; the short one needs the
+maximum loss of the pair, the strike difference when it runs against the holder (a call
+bought at a higher strike than the one sold, a put bought at a lower one), nothing
+otherwise -- a debit vertical, a calendar at the same strike, a debit diagonal ask nothing.
+The long must expire no earlier than the short. `account_requirement(broker)` applies the
+covers, then pairs each remaining short, the dearest per contract first, with the long of
+its underlying, type and multiplier whose pair costs least, while a pair costs less than
+the naked contract (greedy, not an optimiser: a book of many crossing spreads may be
+margined above the exchanges' best pairing). It returns one `ShortLine` per short
+position (`naked`, `paired`, `covered`, amounts).
+
+`option_spread(strategy, [(feed, contracts), ...])` places the legs as one **all-or-none**
+group, as the futures calendar spreads of spec/09 § 11.3: at the batch the first leg
+checked decides for every leg on their premiums, fees and the requirement after all of
+them (offsets included); at the fill the first leg to fill checks the group again at the
+fill prices. Refused, no leg fills (Margin), and a refused group consumes nothing. Every
+leg must be an option added with `margin=`; a buy-write's shares are bought on their own
+(they cover the call once held). Separate orders are offset too, once both legs are in
+the batch's positions, but each is checked alone.
+
+### 2.3 The daily margin call (`OptionMarginBook`, `broker.option_margin`)
+
+Created with the first option feed carrying a margin model. At phase 9 of every slice,
+after the mark and the futures check, the requirement is computed again at the last
+closes. When the cash is below it an `OptionMarginCall(time, cash, requirement, deficit)`
+is recorded. `OptionMargin(on_margin_call="liquidate")` (default; the policy of the first
+margin model seen): the **naked** short options are bought back pro rata, by market orders
+flagged `margin_call` (submitted without the batch's cash check) filled at the next open;
+the fraction is `(requirement − cash) / (their requirement − their buy-back value)`,
+rounded up per position, so that what remains fits in the cash at the closes of the call;
+no new call while those orders are open. Paired and covered contracts are not cut.
+`"record"`: the call is recorded at every mark under the requirement and nothing is
+traded. With a profile's own margin-call model, the call is recorded only.
 
 ## 3. Expiry
 
@@ -114,11 +153,10 @@ futures cost table>))` they cost 2 171.23 in fees over the 28 legs.
 
 ## 6. Questions for Édouard
 
-1. **Margin calls on short options.** Enforce the requirement daily (cut the short options
-   pro rata, like the futures book), or keep it at the orders only (proposed for 0.0.4)?
-2. **Spread offsets.** Margin verticals, straddles and iron condors at their maximum loss
-   (the exchanges' rule) instead of their short legs alone? It needs the legs grouped, as
-   the calendar spreads of spec/09 § 11.
-3. **Margin of options on futures.** Keep the conservative bound, or approximate the
+Answered by the coordinator on 2026-11-30: the daily margin call (§ 2.3) and the spread
+offsets with an all-or-none group (§ 2.2) are in 0.0.4. Still open:
+
+1. **Straddles and strangles.** Apply the exchanges' "greater leg plus the other's value"?
+2. **Margin of options on futures.** Keep the conservative bound, or approximate the
    exchange's scan (futures margin × |delta|) until a table exists?
-4. **Default.** Should the realistic profile install `OptionMargin` on every option feed?
+3. **Default.** Should the realistic profile install `OptionMargin` on every option feed?
