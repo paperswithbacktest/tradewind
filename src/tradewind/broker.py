@@ -259,6 +259,9 @@ class BackBroker(BrokerBase):
         # futures (spec/09): the ledger of settlement references, variation margin and margin
         # calls, created with the first ``FutureData``; None keeps every path as before
         self._tw_futures = None
+        # short options (spec/14): the daily margin check, created with the first option feed
+        # carrying a margin model; None keeps every path as before
+        self._tw_options = None
 
     # -- cash (the account currency's balance of the cash book) -------------------------
     @property
@@ -288,6 +291,16 @@ class BackBroker(BrokerBase):
             self._tw_futures = FuturesBook()
         return self._tw_futures
 
+    @property
+    def option_margin(self):
+        """The ``OptionMarginBook`` of the account (spec/14): the daily check of the short
+        options' margin and its calls; created on first use."""
+        if self._tw_options is None:
+            from .option_margin import OptionMarginBook
+
+            self._tw_options = OptionMarginBook()
+        return self._tw_options
+
     # -- securities ---------------------------------------------------------------------
     def register(self, data) -> Security:
         """The security of ``data``, created (next ``SecurityId``) on first sight."""
@@ -300,6 +313,9 @@ class BackBroker(BrokerBase):
             models = _kind_models(data, self.models)
         if getattr(data, "_tw_future", None) is not None:
             _ = self.futures                          # the ledger exists from now on
+        margin = getattr(data, "_tw_option_margin", None)
+        if margin is not None and self._tw_options is None:
+            self.option_margin.on_margin_call = getattr(margin, "on_margin_call", "liquidate")
         name = getattr(data, "_name", "") or f"data{sid}"
         # a feed may carry its contract terms (an option's multiplier of 100, spec/06 § 5)
         props = getattr(data, "symbol_properties", None)
@@ -1600,6 +1616,8 @@ class BackBroker(BrokerBase):
             model.check(self, s)
         if self._tw_futures is not None:
             self._tw_futures.check(self, s)
+        if self._tw_options is not None:
+            self._tw_options.check(self, s)
 
     def _update_trade(self, order, data, size, price, opened, closed, pnl, comm, dt, newsize, parts=None):
         if opened and closed:
