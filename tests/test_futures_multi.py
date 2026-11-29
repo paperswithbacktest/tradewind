@@ -137,7 +137,7 @@ def test_two_contracts_of_a_root_are_two_positions():
         if bar == 0:
             s.roller.target({"CLG0": 2, "CLH0": -1})
 
-    engine, s, chain = _run(t, step, make=lambda s: Roller(s, s.p.chain), at_expiry="close")
+    engine, s, _chain = _run(t, step, make=lambda s: Roller(s, s.p.chain), at_expiry="close")
     book = engine.broker.futures
     # both held from bar 1, each with its own settlement reference
     assert s.held[1] == {"CLG0": 2, "CLH0": -1}
@@ -179,7 +179,7 @@ def test_margin_requirement_sums_the_legs():
         if bar == 1:
             s.roller.target({"CLG0": 2, "CLH0": 1})     # a third contract: 18 000 > 17 000
 
-    engine, s, chain = _run(t, step, make=lambda s: Roller(s, s.p.chain), cash=17_000.0)
+    engine, s, _chain = _run(t, step, make=lambda s: Roller(s, s.p.chain), cash=17_000.0)
     assert s.held[-1] == {"CLG0": 1, "CLH0": 1}
     assert ("CLG0", "Margin") in s.statuses
     assert engine.broker.futures.requirement(engine.broker, "initial") == pytest.approx(12_000.0)
@@ -254,7 +254,7 @@ def test_calendar_spread_is_two_legs_margined_as_outrights():
         if bar == 3:
             s.out = calendar_spread(s, "CLG0", "CLH0", -2, chain=s.p.chain)
 
-    engine, s, chain = _run(t := _spread_table(), step)
+    _engine, s, _chain = _run(_t := _spread_table(), step)
     assert isinstance(s.spread, CalendarSpread)
     assert [(o.data._name, o.size) for o in s.spread.orders] == [("CLG0", 2), ("CLH0", -2)]
     assert s.spread.accepted and s.spread.filled and not s.spread.legged
@@ -271,7 +271,7 @@ def test_calendar_spread_is_all_or_none_at_acceptance():
         if bar == 0:
             s.spread = calendar_spread(s, "CLG0", "CLH0", 2, chain=s.p.chain)
 
-    engine, s, chain = _run(_spread_table(), step, cash=20_000.0)
+    _engine, s, _chain = _run(_spread_table(), step, cash=20_000.0)
     assert s.spread.accepted is False
     assert [st for name, st in s.statuses if st == "Margin"] == ["Margin", "Margin"]
     assert s.held[-1] == {"CLG0": 0, "CLH0": 0}
@@ -295,7 +295,7 @@ def test_spread_is_refused_as_a_group_at_the_fill():
         if bar == 2:
             s.spread = calendar_spread(s, "CLG0", "CLH0", 1, chain=s.p.chain)
 
-    engine, s, chain = _run(t, step, cash=21_000.0)
+    _engine, s, _chain = _run(t, step, cash=21_000.0)
     assert s.spread.accepted is True and s.spread.filled is False
     assert s.held[-1] == {"CLG0": 0, "CLH0": 0, "CLJ0": 1, "CLK0": 1}
     assert [name for name, st in s.statuses if st == "Margin"] == ["CLG0", "CLH0"]
@@ -311,7 +311,7 @@ def test_linked_roller_target_is_one_group():
         if bar == 1:
             s.roller.target({"CLG0": 2, "CLH0": -1}, link=True)
 
-    engine, s, chain = _run(t, step, make=lambda s: Roller(s, s.p.chain), cash=17_000.0)
+    _engine, s, _chain = _run(t, step, make=lambda s: Roller(s, s.p.chain), cash=17_000.0)
     group = s.roller.spreads[0]
     assert group.accepted is False and len(group.orders) == 2
     assert s.held[-1] == {"CLG0": 1, "CLH0": 0}
