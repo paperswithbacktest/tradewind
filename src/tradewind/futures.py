@@ -101,7 +101,7 @@ def liquid_cycle(root: str, cycle=None) -> str:
     return months
 
 
-def _in_cycle(contract: "FutureContract", months: str) -> bool:
+def _in_cycle(contract: FutureContract, months: str) -> bool:
     code = contract.month_code
     return code is None or code in months         # a contract whose month is unknown is kept
 
