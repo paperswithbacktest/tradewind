@@ -118,8 +118,17 @@ uses 15 % and 10 % for broad-based index options. Long shares cover short calls.
 would leave the cash below the requirement of the account's short options is refused
 (`Margin`); buying and closing never are.
 
+Spreads are margined at their maximum loss: a short option paired with a long one of the
+same underlying and type expiring no earlier asks the strike difference when it runs
+against you, nothing otherwise (a debit spread or a same-strike calendar asks nothing).
+`option_spread(self, [(long_feed, 2), (short_feed, -2)])` places the legs as one
+all-or-none group: both fill or neither. After every bar the requirement is checked again;
+when the cash falls under it, the naked short options are bought back pro rata at the next
+open (`OptionMargin(on_margin_call="record")` only records the call, in
+`broker.option_margin.margin_calls`).
+
 ```python
-from tradewind.option_margin import OptionMargin
+from tradewind.option_margin import OptionMargin, option_spread
 
 universe = add_options(engine, spy, table, margin=OptionMargin())
 ```
