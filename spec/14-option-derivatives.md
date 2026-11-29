@@ -103,8 +103,14 @@ year: `symbol`, `year`, `spread_bps`, `lambda_bps`, `roll_bps`, ...):
 
 ## 5. What stays unchanged
 
-No default changes. `tools/nav_parity.py`: see the PR for the run count, identical bit for
-bit to `main`; the similarity gate passes (§ 6 of the PR).
+No default changes. `tools/nav_parity.py`: 83 runs (12 129 marks, 40 175 orders) identical
+bit for bit to `main` (`912fcd2`); the similarity gate passes (19 allowed, 0 new); 581 tests
+pass, 5 skipped.
+
+Real data (2026-11-30): CL held one contract rolled on volume, 2019-01 to 2020-02, from the
+published daily futures table: 14 rolls; with the oracle profile the rolls cost nothing,
+with `set_profile("realistic", costs=CostTable.from_frame(<the CL rows of the published
+futures cost table>))` they cost 2 171.23 in fees over the 28 legs.
 
 ## 6. Questions for Édouard
 
