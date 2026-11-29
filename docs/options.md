@@ -91,8 +91,38 @@ A strategy that defines `notify_corporate_action(action)` receives each expiry w
 `action.settle_price`, `action.exercised`, `action.quantity` (contracts held, signed),
 `action.delivered` (shares received or delivered) and `action.cash`. Exercises are not
 reported to `notify_order` or `notify_trade`. Early exercise and early assignment are not
-modelled; AM-settled index options settle on the expiry day's close here, not on the next
-morning's opening print.
+modelled.
+
+AM-settled index options (monthly SPX) settle on the next morning's opening print: give
+them `settle_at="open"` (on `OptionContract` or `add_options`) and they settle at the open
+of the underlying's first bar after the expiry date, a daily feed's stand-in for that print.
+The default, `"close"`, settles on the expiry day's close.
+
+## Options on futures
+
+The underlying of `add_options` may be a futures contract's feed (`tradewind.futures.add_futures`):
+set `shares_per_contract` in the table to the option's
+multiplier (50 for an option on an E-mini future) and `symbol` to the futures contract. An
+exercised call (or an assigned put) becomes a long futures position at the strike, a put
+(or an assigned call) a short one; no notional changes hands, and the first daily settlement
+of the new position pays the option's intrinsic value. With `settlement="cash"` the
+intrinsic value is paid directly.
+
+## Margin of short options
+
+By default selling an option only credits its premium. `add_options(..., margin=OptionMargin())`
+asks the margin of the US options exchanges' strategy-based rules for every uncovered short
+option: its value plus 20 % of the underlying less the amount it is out of the money, at
+least its value plus 10 % of the underlying (of the strike for a put); `OptionMargin(rates=BROAD_INDEX)`
+uses 15 % and 10 % for broad-based index options. Long shares cover short calls. A sale that
+would leave the cash below the requirement of the account's short options is refused
+(`Margin`); buying and closing never are.
+
+```python
+from tradewind.option_margin import OptionMargin
+
+universe = add_options(engine, spy, table, margin=OptionMargin())
+```
 
 ## Pricing and Greeks
 
