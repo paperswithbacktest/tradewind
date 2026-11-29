@@ -37,6 +37,9 @@ from .securities import SecurityId, SymbolProperties, Timestamp
 CALL, PUT = "call", "put"
 AMERICAN, EUROPEAN = "american", "european"
 PHYSICAL, CASH = "physical", "cash"
+#: when the settlement price is struck: the underlying's close of the expiry day (PM
+#: settlement) or the open of the next session (AM settlement, monthly index options)
+CLOSE, OPEN = "close", "open"
 
 #: OCC's exercise-by-exception threshold: a contract in the money by at least this much at
 #: expiry is exercised (long) or assigned (short) unless instructed otherwise
@@ -56,6 +59,7 @@ class OptionContract:
     multiplier: float = 100.0
     settlement: str = PHYSICAL          # "physical" | "cash"
     symbol: str = ""
+    settle_at: str = CLOSE              # "close" (PM settlement) | "open" (AM settlement)
 
     def __post_init__(self):
         if self.right not in (CALL, PUT):
@@ -64,6 +68,8 @@ class OptionContract:
             raise ValueError(f"style is 'american' or 'european', got {self.style!r}")
         if self.settlement not in (PHYSICAL, CASH):
             raise ValueError(f"settlement is 'physical' or 'cash', got {self.settlement!r}")
+        if self.settle_at not in (CLOSE, OPEN):
+            raise ValueError(f"settle_at is 'close' or 'open', got {self.settle_at!r}")
         if not self.symbol:
             object.__setattr__(self, "symbol", occ_symbol(self.underlying, self.expiry, self.right,
                                                           self.strike))
@@ -452,6 +458,9 @@ class OptionExpiry:
             broker.cashbook.add(ccy, self.cash)
             return
         under = broker.securities[self.underlying]
+        if getattr(under.feed, "_tw_future", None) is not None:
+            self._deliver_future(broker, under, contract, q, m, ccy)
+            return
         shares = q * m if contract.is_call else -q * m
         upos = broker.getposition(under.feed)
         oldprice = upos.price
@@ -462,10 +471,32 @@ class OptionExpiry:
         self.cash = -shares * contract.strike
         broker.cashbook.add(ccy, self.cash)
 
+    def _deliver_future(self, broker, under, contract, q, m, ccy) -> None:
+        """Physical exercise of an option on a futures contract (spec/14 § 3): the holder
+        of a call gets a long futures position at the strike, the holder of a put a short
+        one (the writer the other side), ``q x m / futures multiplier`` contracts. No
+        notional changes hands: the new position enters the futures book with the strike as
+        its settlement reference, so its first settlement pays the option's intrinsic value;
+        a position it closes pays its unsettled P&L at the strike, as a fill would."""
+        fm = under.properties.contract_multiplier
+        n = (q if contract.is_call else -q) * m / fm
+        upos = broker.getposition(under.feed)
+        oldsize, oldprice = upos.size, upos.price
+        newsize, _, opened, closed = upos.update(n, contract.strike)
+        if closed:
+            broker.portfolio.realized_pnl[under.id] += -closed * (contract.strike - oldprice) * fm
+        flow = broker.futures.fill_flow(under.id, oldsize, closed, opened, newsize, contract.strike, fm)
+        if flow:
+            broker.cashbook.add(ccy, flow)
+        self.delivered = n
+        self.cash = flow
+
     def _settle(self, broker, contract) -> float:
-        """The underlying's last close on or before the expiry date (the close of expiry day:
-        PM settlement; AM-settled index options settle on the next morning's opening print,
-        which a daily feed does not carry)."""
+        """The settlement price. PM (``settle_at="close"``, default): the underlying's last
+        close on or before the expiry date. AM (``"open"``, the monthly index options): the
+        open of the underlying's first bar after the expiry date -- the bar of the slice the
+        expiry applies at -- standing in for the special opening quotation, which a daily
+        feed does not carry (NaN until that bar exists)."""
         if self.underlying is None:
             return float("nan")
         feed = broker.securities[self.underlying].feed
@@ -474,6 +505,9 @@ class OptionExpiry:
             return float("nan")
         cutoff = date2num(contract.expiry) + 1.0
         dt = feed._dtnum[:n]
+        if contract.settle_at == OPEN:
+            k = int(np.searchsorted(dt, cutoff, side="left"))
+            return float(feed._arrays["open"][k]) if k < n else float("nan")
         k = int(np.searchsorted(dt, cutoff, side="left")) - 1
         return float(feed._arrays["close"][k]) if k >= 0 else float("nan")
 
@@ -550,7 +584,8 @@ class OptionUniverse:
 
 def add_options(engine, underlying, table: pd.DataFrame, select: Callable[[OptionChain], OptionChain]
                 | None = None, settlement: str = PHYSICAL, fill: str = "none",
-                min_bars: int = 1, symbol: str | None = None) -> OptionUniverse:
+                min_bars: int = 1, symbol: str | None = None, settle_at: str = CLOSE,
+                margin=None) -> OptionUniverse:
     """Add one ``OptionData`` per contract of ``table`` (``option_table`` layout) to ``engine``,
     with the expiry of each contract handled by the engine. ``underlying`` is the feed the
     contracts are measured against and delivered in (already added).
@@ -564,6 +599,13 @@ def add_options(engine, underlying, table: pd.DataFrame, select: Callable[[Optio
     price is a model's, not a trade's); ``"none"`` keeps the engine's rule (the last bar
     repeats). ``symbol`` picks the table's rows of that underlying (default: the table's only
     underlying, or the feed's name).
+
+    ``underlying`` may be a ``FutureData`` (options on futures, spec/14 § 3): an exercised
+    contract then delivers futures contracts at the strike, ``shares_per_contract`` being
+    the option's multiplier (one futures contract per option when it equals the future's).
+    ``settle_at="open"`` settles at the underlying's next open (AM-settled index options).
+    ``margin``: a buying-power model for the contracts, ``OptionMargin()`` for the margin
+    of short positions (spec/14 § 2); ``None`` keeps the account's model (no margin).
     """
     t = option_table(table)
     names = t["underlying"].unique()
@@ -587,11 +629,14 @@ def add_options(engine, underlying, table: pd.DataFrame, select: Callable[[Optio
         r0 = rows.iloc[0]
         contract = OptionContract(str(r0["underlying"]), r0["expiration"].date(), float(r0["strike"]),
                                   str(r0["option_type"]), str(r0["exercise_style"]),
-                                  float(r0["shares_per_contract"]), settlement, str(sym))
+                                  float(r0["shares_per_contract"]), settlement, str(sym), settle_at)
         frame = rows.set_index("date")[["open", "high", "low", "close", "volume"]].astype(float)
         if fill == "model":
             frame = _model_fill(frame, rows, contract, underlying)
         feed = OptionData(dataname=frame, contract=contract)
+        feed._tw_underlying = underlying
+        if margin is not None:
+            feed._tw_option_margin = margin
         engine.adddata(feed, name=str(sym))
         expiries.add(feed, underlying)
         universe.feeds[str(sym)] = feed
@@ -678,7 +723,7 @@ def synthetic_option_table(underlying: pd.DataFrame, symbol: str, vol: float = 0
 
 
 __all__ = [
-    "AMERICAN", "CALL", "CASH", "EUROPEAN", "EXERCISE_THRESHOLD", "PHYSICAL", "PUT", "OptionChain",
+    "AMERICAN", "CALL", "CASH", "CLOSE", "EUROPEAN", "OPEN", "EXERCISE_THRESHOLD", "PHYSICAL", "PUT", "OptionChain",
     "OptionContract", "OptionData", "OptionExpiries", "OptionExpiry", "OptionUniverse", "add_options",
     "bsm_greeks", "bsm_price", "chain_from_table", "implied_volatility", "is_standard_expiry", "norm_cdf",
     "norm_pdf", "occ_symbol", "option_table", "parse_occ", "synthetic_option_table",
