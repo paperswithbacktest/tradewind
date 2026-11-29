@@ -54,10 +54,13 @@ runs. It is never imported by the engine, never a dependency, never redistribute
 * **Speed benchmark**: 5 symbols × 20 years and 4 000 symbols × 20 years, µs per
   security-bar, Tradewind against backtrader **on the same machine**, the same seeded bars
   and the same strategy classes (`tools/bench_reference.sh small|wide`, backtrader in the
-  oracle's environment only); each scenario's final value must be equal on both engines. The
-  small case runs in CI on every push (times informational); the wide case (about an hour per
-  scenario on backtrader) runs on an idle machine, results committed under `bench/` and
-  published in `docs/performance.md`.
+  oracle's environment only), one process per scenario for its resident memory; each
+  scenario's account value must be within 1e-9 of the other engine's at every bar (and the
+  cash identical, which places any last-bit gap in the marked value, spec/02). The small case
+  runs in CI on every push (times informational); the wide case (backtrader on the order of
+  half an hour per run, two runs per scenario) runs on an idle machine through
+  `tools/bench_wide_host.sh`, results committed under `bench/` and published in
+  `docs/performance.md`.
 
 ## Second oracle
 
