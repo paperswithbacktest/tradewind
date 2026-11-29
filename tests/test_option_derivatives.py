@@ -323,3 +323,140 @@ def test_roll_pays_the_spread_of_each_contract_and_year(how):
     entry = 2 * 50.0 * 1000 * 2e-4
     pnl = 2 * (53 - 50) * 1000 + 2 * (64 - 59) * 1000
     assert engine.broker.getvalue() == pytest.approx(START + pnl - entry - sell.executed.comm - buy.executed.comm)
+
+
+# -- spreads, covers and the daily margin call (spec/14 § 2.2-2.3) -------------------------------------
+
+
+from tradewind.option_margin import OptionMarginCall, account_requirement, option_spread, spread_requirement  # noqa: E402
+
+
+def test_spread_requirement_formula():
+    assert spread_requirement(PUT, 95.0, 90.0) == 5.0           # bull put (credit): the width
+    assert spread_requirement(PUT, 90.0, 95.0) == 0.0           # bear put (debit): nothing
+    assert spread_requirement(CALL, 100.0, 105.0) == 5.0        # bear call (credit)
+    assert spread_requirement(CALL, 105.0, 100.0) == 0.0        # bull call (debit)
+
+
+def _held(und, contracts, prices, positions, margin=None):
+    """Run a script placing ``positions`` on bar 0 with ample cash; return the engine."""
+    engine, s, u = _run_stock(und, contracts, prices, {0: positions}, cash=1_000_000.0,
+                              margin=margin or OptionMargin())
+    return engine, s, u
+
+
+def test_account_requirement_pairs_spreads_and_covers():
+    und = _underlying([100.0] * 4)
+    jan, feb = dt.date(2019, 1, 31), dt.date(2019, 2, 28)
+    p95, p90 = OptionContract("X", jan, 95.0, PUT), OptionContract("X", jan, 90.0, PUT)
+    p95_feb = OptionContract("X", feb, 95.0, PUT)
+    c105, c100_feb = OptionContract("X", jan, 105.0, CALL), OptionContract("X", feb, 100.0, CALL)
+    prices = [[2.0] * 4, [1.0] * 4, [3.0] * 4, [1.5] * 4, [4.0] * 4]
+    contracts = [p95, p90, p95_feb, c105, c100_feb]
+    engine, _s, u = _held(und, contracts, prices, [])
+    broker = engine.broker
+    sid = {c.symbol: u.feeds[c.symbol].security.id for c in contracts}
+    stock = engine.datas[0].security.id
+    naked_p95 = 100 * (2.0 + 15.0)
+    # a naked put
+    total, _ = account_requirement(broker, {sid[p95.symbol]: -1})
+    assert total == pytest.approx(naked_p95)
+    # bull put spread: the width, 5 x 100
+    total, (line,) = account_requirement(broker, {sid[p95.symbol]: -2, sid[p90.symbol]: 2})
+    assert total == pytest.approx(2 * 500) and line.paired == 2 and line.naked == 0
+    # calendar: the same strike bought for a later month asks nothing
+    total, _ = account_requirement(broker, {sid[p95.symbol]: -1, sid[p95_feb.symbol]: 1})
+    assert total == 0.0
+    # a long expiring before the short does not pair: the February put sold is naked
+    total, _ = account_requirement(broker, {sid[p95_feb.symbol]: -1, sid[p95.symbol]: 1})
+    assert total == pytest.approx(100 * (3.0 + 15.0))
+    # half paired: 3 short against 1 long
+    total, (line,) = account_requirement(broker, {sid[p95.symbol]: -3, sid[p90.symbol]: 1})
+    assert line.paired == 1 and line.naked == 2 and total == pytest.approx(500 + 2 * naked_p95)
+    # diagonal call: short January 105 against a long February 100 (debit): nothing
+    total, _ = account_requirement(broker, {sid[c105.symbol]: -1, sid[c100_feb.symbol]: 1})
+    assert total == 0.0
+    # a short put covered by 100 short shares; a call by 100 long ones
+    assert account_requirement(broker, {sid[p95.symbol]: -1, stock: -100})[0] == 0.0
+    assert account_requirement(broker, {sid[c105.symbol]: -1, stock: 100})[0] == 0.0
+    # a call and a put are not paired with each other
+    total, _ = account_requirement(broker, {sid[p95.symbol]: -1, sid[c100_feb.symbol]: 1})
+    assert total == pytest.approx(naked_p95)
+
+
+def test_option_spread_is_all_or_none():
+    und = _underlying([100.0] * 5)
+    jan = dt.date(2019, 1, 31)
+    p95, p90 = OptionContract("X", jan, 95.0, PUT), OptionContract("X", jan, 90.0, PUT)
+    prices = [[2.0] * 5, [1.0] * 5]
+
+    class Spread(tw.Strategy):
+        params = (("n", 1),)
+
+        def __init__(self):
+            self.statuses = []
+            self.group = None
+
+        def notify_order(self, order):
+            if order.status in (order.Completed, order.Margin):
+                self.statuses.append((order.data._name, order.getstatusname()))
+
+        def next(self):
+            if len(self) == 1:
+                self.group = option_spread(self, [(self.getdatabyname(p90.symbol), self.p.n),
+                                                  (self.getdatabyname(p95.symbol), -self.p.n)])
+
+    def run(cash, n):
+        engine = tw.Engine()
+        stock = engine.adddata(tw.feeds.PandasData(dataname=und), name="X")
+        add_options(engine, stock, _table(und.index, [p95, p90], prices), margin=OptionMargin())
+        engine.addstrategy(Spread, n=n)
+        engine.broker.setcash(cash)
+        return engine, engine.run()[0]
+
+    # 2 bull put spreads: -200 + 400 of premiums, 2 x 500 of requirement; 1 000 of cash is
+    # short of a naked put (1 700) but covers the spread
+    engine, s = run(1_000.0, 2)
+    assert sorted(s.statuses) == [(p90.symbol, "Completed"), (p95.symbol, "Completed")]
+    assert engine.broker.cash == pytest.approx(1_000 - 200 + 400)
+    # 600 + 200 of net credit < 1 000: both legs refused, none fills
+    engine, s = run(600.0, 2)
+    assert sorted(s.statuses) == [(p90.symbol, "Margin"), (p95.symbol, "Margin")]
+    assert not s.group.legged and s.group.accepted is False
+    with pytest.raises(ValueError):
+        option_spread(s, [(engine.datas[0], 1), (engine.datas[1], -1)])      # shares are not a leg
+
+
+@pytest.mark.parametrize("policy", ["liquidate", "record"])
+def test_daily_margin_call_buys_back_naked_puts(policy):
+    # 10 puts sold at 2.00 against 20 000: requirement 10 x 1 700 = 17 000 < 22 000 of cash;
+    # the underlying falls to 80 and the put to 15.50: 10 x 100 x (15.50 + 16) = 31 500
+    und = _underlying([100.0, 100.0, 80.0, 80.0, 80.0, 80.0])
+    put = OptionContract("X", dt.date(2019, 1, 31), 95.0, PUT)
+    prices = [[2.0, 2.0, 15.5, 15.5, 15.5, 15.5]]
+    engine, s, u = _run_stock(und, [put], prices, {0: [(put.symbol, -10)]}, cash=20_000.0,
+                              margin=OptionMargin(on_margin_call=policy))
+    book = engine.broker.option_margin
+    feed = u.feeds[put.symbol]
+    assert book.on_margin_call == policy
+    call = book.margin_calls[0]
+    assert isinstance(call, OptionMarginCall)
+    assert call.cash == pytest.approx(22_000) and call.requirement == pytest.approx(31_500)
+    if policy == "record":
+        assert not call.orders and engine.broker.getposition(feed).size == -10
+        assert len(book.margin_calls) >= 2           # recorded at every mark under it
+        return
+    # buying back k puts frees 3 150 of requirement for 1 550 of cash: k = ceil(9 500 / 1 600) = 6
+    (order,) = call.orders
+    assert order.size == 6 and order.status == order.Completed
+    assert engine.broker.getposition(feed).size == -4
+    total, _ = account_requirement(engine.broker)
+    assert engine.broker.cash >= total
+    assert len(book.margin_calls) == 1
+
+
+def test_no_margin_model_no_book():
+    und = _underlying([100.0] * 3)
+    put = OptionContract("X", dt.date(2019, 1, 31), 95.0, PUT)
+    engine, _s, _u = _run_stock(und, [put], [[2.0] * 3], {0: [(put.symbol, -1)]})
+    assert engine.broker._tw_options is None
