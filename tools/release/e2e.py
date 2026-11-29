@@ -59,7 +59,7 @@ DEFAULT_PAPERS = os.path.expanduser("~/dev/pwb/papers")
 DEFAULT_TOOLBOX = os.path.expanduser("~/dev/pwb/pwb-toolbox")
 REQUIREMENTS = os.path.join(ROOT, "tools", "oracle", "env", "requirements-0154.txt")
 ORACLE_ENGINE = "pwb-backtrader==1.9.78.125"   # the reference engine of the campaigns
-CLEAR_ENV = ("PYTHONPATH", "PWB_BACKTEST_ENGINE", "TRADEWIND_SRC", "TW_ORACLE_EPOCH",
+CLEAR_ENV = ("PYTHONPATH", "PWB_ENGINE", "PWB_BACKTEST_ENGINE", "TRADEWIND_SRC", "TW_ORACLE_EPOCH",
              "TW_ORACLE_HUB_COMMITS", "VIRTUAL_ENV")
 
 

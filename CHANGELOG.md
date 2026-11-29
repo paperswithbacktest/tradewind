@@ -3,12 +3,17 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
-## 0.0.3 (unreleased: draft for the release pull request)
+## 0.0.3 (30 Nov 2026)
 
-Everything merged on `main` since 0.0.2 (pull requests #10 to #58). With the default models
+Everything merged on `main` since 0.0.2 (pull requests #10 to #60). With the default models
 (`ModelSet.oracle()`), runs stay those of the reference engine: the corpus oracle's CI subset
-is identical, and every divergence the parity campaign on pwb-toolbox 0.1.54 has found is
-explained (final count to fill in at release, from `parity_0154.md`).
+is identical (40/40), and every divergence the parity campaign on pwb-toolbox 0.1.54 has found
+is explained (`parity_0154_divergences.md`): on [N -- read on the data host before merging] of the 4 954 catalogue strategies
+measured when this release was cut (campaign still running, Édouard's decision of 29 Nov not
+to wait for it), 22 divergences and 3 errors, of which 11 were Tradewind defects, all fixed
+(#48, #49, #55); the others are unseeded strategies, a solver under a time limit, decisions
+taken on a one- or two-ulp difference of the marked value, and two harness time-outs.
+**This is the engine pwb-toolbox 0.1.56 runs by default.**
 
 ### Compatibility with the backtrader API
 
@@ -50,8 +55,10 @@ explained (final count to fill in at release, from `parity_0154.md`).
 
 - Documentation site and user guide (#13, #23, #26); similarity gate in CI and in the release
   workflow (#11, #12); the corpus oracle harness and reference set v1 (#34); the reference
-  benchmark against backtrader (#35, then time, memory and bar-by-bar equality in this
-  release's benchmark pull request); spec/12, the default-engine switch (#47).
+  benchmark against backtrader (#35; time, memory and bar-by-bar equality on the five-security
+  case, #59); spec/12, the default-engine switch (#47); the release's end-to-end test
+  (`tools/release/e2e.py`, #59); clean-room journal rows for #28, #30-#32, #36-#38, #51-#53
+  (#60).
 
 ## 0.0.2 (8 Nov 2026)
 
