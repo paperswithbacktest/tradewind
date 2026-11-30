@@ -120,8 +120,12 @@ def toolbox_engine_patterns(pkg: str):
 # Kept for callers of the first version: the toolbox rules under the old package name.
 TOOLBOX_ENGINE_PATTERNS = toolbox_engine_patterns("pwb_toolbox")
 
-ANY_BACKTRADER = re.compile(r"^\s*(import backtrader\b|from backtrader\b)")
-ANY_TOOLBOX = re.compile(r"^\s*(import pwb_toolbox\b|from pwb_toolbox\b)")
+# Any import line that still names the module after the rules ran, including one where
+# it is not the first name of an ``import`` list (``import numpy as np, backtrader as bt``):
+# no rule rewrites a list, so such a line is reported instead of passing unseen.
+_IMPORT_LIST_HEAD = r"import\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*"
+ANY_BACKTRADER = re.compile(rf"^\s*(?:{_IMPORT_LIST_HEAD}backtrader\b|from backtrader\b)")
+ANY_TOOLBOX = re.compile(rf"^\s*(?:{_IMPORT_LIST_HEAD}pwb_toolbox\b|from pwb_toolbox\b)")
 # the names a file binds to the engine: ``import backtrader as bt``, ``import tradewind as
 # bt``, ``from pwb_toolbox.backtesting import bt`` / ``from pwb.backtesting import bt``
 ENGINE_ALIAS = re.compile(

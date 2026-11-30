@@ -87,6 +87,28 @@ def test_what_no_rule_handles_is_reported_not_rewritten():
     assert "name clash" not in kinds
 
 
+def test_engine_or_toolbox_inside_an_import_list_is_reported():
+    src = textwrap.dedent(
+        """\
+        import numpy as np, backtrader as bt
+        import os, backtrader
+            import sys, pwb_toolbox.datasets as pwb_ds  # indented
+        import numpy, backtrader_extra
+        """
+    )
+    for rules in (cm.ENGINE_PATTERNS, cm.toolbox_engine_patterns("pwb")):
+        after, _, unsupported = cm.transform(src, rules, "pwb")
+        # no engine rule rewrites a list: those lines are left as they are, and reported
+        assert "import numpy as np, backtrader as bt\n" in after
+        assert "import os, backtrader\n" in after
+        kinds = " | ".join(unsupported)
+        assert "import line: import numpy as np, backtrader as bt" in kinds
+        assert "import line: import os, backtrader" in kinds
+        assert "backtrader_extra" not in kinds  # another module, not backtrader
+        # the toolbox name is a code name: renamed in a list too
+        assert "    import sys, pwb.datasets as pwb_ds  # indented" in after
+
+
 def test_a_rewrite_that_would_shadow_a_name_is_reported():
     src = "import pwb_toolbox.datasets\npwb = 3\nprint(pwb_toolbox.datasets, pwb)\n"
     _, _, unsupported = cm.transform(src, [], "pwb")
