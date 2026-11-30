@@ -19,14 +19,15 @@ Rules, each on whole import lines so comments and indentation survive:
 
 * ``--engine`` -- where ``bt`` comes from after the rewrite:
 
-  - ``tradewind`` (default): ``import backtrader as bt`` becomes ``import tradewind as
+  - ``tradewind``: ``import backtrader as bt`` becomes ``import tradewind as
     bt``; ``from backtrader import X`` and ``from backtrader.utils.date import
     num2date`` become their ``tradewind`` forms; ``backtrader.indicators`` /
     ``.feeds`` / ``.analyzers`` keep their sub-module;
-  - ``toolbox``: the engine is taken from the toolbox instead (``from pwb.backtesting
+  - ``toolbox`` (default since the Tradewind switch of 30 Nov 2026): the engine is
+    taken from the toolbox instead (``from pwb.backtesting
     import bt``; ``from pwb.backtesting.bt import indicators as btind``), so the file
     never names an engine and runs on whichever ``pwb.engine`` selected -- the same
-    file on backtrader for the parity pass and on Tradewind after the switch;
+    file on Tradewind by default and on backtrader under ``PWB_ENGINE=backtrader``;
   - ``off``: engine imports left alone.
 * ``--toolbox NAME`` (default ``pwb``; ``--toolbox off`` keeps it): ``pwb_toolbox``
   becomes ``NAME`` in every import line **and** wherever the code names the package
@@ -532,8 +533,9 @@ def main(argv=None) -> int:
     p.add_argument("--ref", default="origin/main", help="with --git (default origin/main)")
     p.add_argument("--paths", nargs="+", default=["published", "held"],
                    help="with --git: top-level directories (default published held)")
-    p.add_argument("--engine", choices=["tradewind", "toolbox", "off"], default="tradewind",
-                   help="where ``bt`` comes from after the rewrite (default tradewind)")
+    p.add_argument("--engine", choices=["tradewind", "toolbox", "off"], default="toolbox",
+                   help="where ``bt`` comes from after the rewrite (default toolbox: "
+                        "``pwb.backtesting.bt``, which follows PWB_ENGINE; tradewind hard-binds)")
     p.add_argument("--toolbox", metavar="NAME", default="pwb",
                    help="new name of the pwb_toolbox package (default pwb; 'off' keeps it)")
     p.add_argument("--show", type=int, default=0, metavar="N", help="print N example diffs")
