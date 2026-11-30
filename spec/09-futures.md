@@ -95,7 +95,8 @@ A position closed before its last trading date, or rolled, meets no expiry.
   cycle** (§ 6.1) whose last trading date is more than `days_before` calendar days away (the
   rule of the catalogue's rolled series, data-api #81).
 * `RollOnVolume(days_before=5, cycle=None)`: move to the next contract **of the liquid
-  cycle** on the first bar its volume exceeds the held one's, never back; in any case once
+  cycle** on the first bar its volume exceeds the held one's, never back, and only from the
+  nearest live contract (§ 6.3); in any case once
   the held contract is within `days_before` days of its last trading date. A contract with
   no bar on the day has no volume to compare (NaN): it neither triggers nor blocks a roll. The days are calendar days and the roll
   fills at the next open: the default leaves a session before a Monday last trading date
@@ -163,6 +164,19 @@ platinum 2017-2026 runs through with 38 rolls and no forced close). A roll is ne
 on a bar a contract does not have: a position in a contract that stops trading before a
 rule leaves it still meets its expiry, by design (§ 5).
 
+
+### 6.3 The front stays near (2026-11-30)
+
+`RollOnVolume` compared the held contract with the next one of the cycle wherever the held
+one sat. On a strip whose volume grows with the maturity -- SOFR (`SR3`), fed funds (`ZQ`),
+both busiest one to five years out -- each crossover moved the front one contract further
+and the rule never comes back: on the catalogue, `ZQ` held a contract 22 months out and
+`SR3` one of 2031. The rule now steps on volume **only from the nearest live contract**:
+the front is the nearest or the next contract of the cycle, whichever the volume says, and
+the held contract moves on only when it leaves the live set (`days_before`). On roots whose
+volume sits in the nearest contract (`ES`, `CL`, `GC`, `ZN`) nothing changes: the held
+contract is always the nearest one when the next out-trades it. Found by the parity test of
+data-api #193 (the catalogue's rolled series), which rolls the same way.
 ## 7. Continuous series for the signals (`continuous`, `ContinuousData`)
 
 `continuous(table, rule, adjust)` gives, per date, the bars of the contract held, its

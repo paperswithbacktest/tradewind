@@ -133,3 +133,17 @@ def test_contract_that_stops_printing_is_rolled_in_time_on_the_cycle():
     s = _run_platinum(RollOnVolume())
     assert [(r.old, r.new) for r in s.roller.rolls] == [("PLJ0", "PLN0")]
     assert tw.num2date(s.roller.rolls[0].time).date() < dt.date(2020, 4, 1)
+
+
+def test_roll_on_volume_does_not_walk_out_a_strip():
+    # a strip whose volume grows with the maturity (SOFR, fed funds): each contract out-trades
+    # the one before it. The front may move to the second contract, never further out.
+    n = 20
+    t = _rows("XX", {f"XX{i}": (ltd, {k: 100 * (i + 1) for k in range(n)}) for i, ltd in enumerate(
+        ["2020-03-18", "2020-06-17", "2020-09-16", "2020-12-16", "2021-03-17", "2021-06-16"])},
+        "2020-01-02", n)
+    held = continuous(t, RollOnVolume(), "none")["symbol"]
+    assert set(held) <= {"XX0", "XX1"}
+    # rank 2 follows: the contract after the front, never further
+    second = continuous(t, RollOnVolume(rank=2), "none")["symbol"]
+    assert set(second) <= {"XX1", "XX2"}
