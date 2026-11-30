@@ -742,7 +742,8 @@ class RollOnDate:
 class RollOnVolume:
     """Move to the next contract of the root's liquid cycle on the first bar its volume
     exceeds the held contract's (read on that bar's close, traded at the next open; never
-    back), and in any case once the held contract is within ``days_before`` calendar days of
+    back; only while the held contract is the nearest live one, so the front is one of the
+    two nearest contracts of the cycle, spec/09 § 6.3), and in any case once the held contract is within ``days_before`` calendar days of
     its last trading date. The default, 5 days, leaves a session to fill the roll before the last
     trading date across a weekend and a holiday; a rule that decides on the last trading day
     itself fills after it, and the position meets its expiry (``FutureExpiryError`` by
@@ -786,7 +787,9 @@ class RollOnVolume:
             vols = [chain.volume(c, day) for c in cands]
             return cands[int(np.nanargmax(vols))] if not all(math.isnan(v) for v in vols) else cands[0]
         k = live.index(current)
-        if k + 1 < len(live):
+        # only from the nearest live contract (spec/09 § 6.3): a strip that trades most years
+        # out (SOFR, fed funds) would otherwise walk the front out one crossover at a time
+        if k == 0 and k + 1 < len(live):
             nxt = live[k + 1]
             if chain.volume(nxt, day) > chain.volume(current, day):
                 return nxt

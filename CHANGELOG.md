@@ -3,6 +3,11 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## 0.0.4 (unreleased)
+
+- `RollOnVolume` steps on volume only from the nearest live contract of the cycle: on SOFR
+  and fed funds strips, busiest years out, it walked the front out to 2031 (spec/09 § 6.3).
+
 ## 0.0.3 (30 Nov 2026)
 
 Everything merged on `main` since 0.0.2 (pull requests #10 to #60). With the default models
