@@ -3,6 +3,31 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## 0.0.4 (30 Nov 2026)
+
+Three pull requests merged on `main` since 0.0.3 (#62 to #64). The defaults are unchanged: with
+`ModelSet.oracle()`, `tools/nav_parity.py` gives 83 runs (12 129 marks, 40 175 orders)
+identical bit for bit to 0.0.3, and the similarity gate passes (19 allowed, 0 new).
+
+### New (opt-in)
+
+- Options as derivatives (#62, spec/14): strategy-based margin of short options
+  (`OptionMargin`, through `add_options(..., margin=)`), covers by the underlying and spread
+  offsets (`account_requirement`), all-or-none option spreads (`option_spread`), a daily
+  margin call at phase 9 (`broker.option_margin`, `OptionMarginCall`, liquidate or record);
+  options on futures (`add_options` on a `FutureData`, exercise and assignment deliver
+  futures at the strike); AM settlement at the next open (`settle_at="open"`); the cost of a
+  futures roll charged per contract from a cost table.
+
+### Fixes
+
+- `broker.set_models(feed, fee=...)` on a futures contract kept no `FuturesMargin` and
+  checked orders against the full notional; it now keeps the kind's buying power (#62).
+- `RollOnVolume` steps on volume only from the nearest live contract of the cycle (#63): on SOFR
+  and fed funds strips, busiest years out, it walked the front out to 2031 (spec/09 § 6.3).
+- `LIQUID_CYCLES`: `NIY` (yen-denominated Nikkei) rolls through H M U Z, as `NKD` (#64); it rolled
+  through every month and passed through the serial January in each December roll.
+
 ## 0.0.3 (30 Nov 2026)
 
 Everything merged on `main` since 0.0.2 (pull requests #10 to #60). With the default models

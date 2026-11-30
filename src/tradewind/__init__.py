@@ -14,6 +14,7 @@ from . import (
     indicators,
     intraday,
     metrics,
+    option_margin,
     options,
     plots,
     tearsheets,
@@ -55,7 +56,7 @@ from .typed import (
 
 ind = indicators  # backtrader's short alias
 
-__version__ = "0.0.3"
+__version__ = "0.0.4"
 
 __all__ = [
     "AlwaysOpen",
@@ -118,6 +119,7 @@ __all__ = [
     "metrics",
     "num2date",
     "num2dt",
+    "option_margin",
     "options",
     "plots",
     "tearsheets",
