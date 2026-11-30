@@ -15,7 +15,7 @@ import tradewind as tw          # or, in an existing project: import tradewind a
 
 ## Status
 
-Version 0.0.3, 30 November 2026, the default engine of pwb-toolbox 0.1.56. The compatible surface is complete for the strategies it was
+Version 0.0.4, November 2026 (0.0.3 is the default engine of pwb-toolbox 0.1.56). The compatible surface is complete for the strategies it was
 built against (a corpus of about 4 200 published strategies) and is checked against
 backtrader's own results, bar by bar:
 
