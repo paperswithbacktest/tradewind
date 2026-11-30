@@ -47,6 +47,7 @@ def test_month_code_and_cycle_lookup():
     with pytest.raises(ValueError):
         FutureContract("GC", "GCM23", dt.date(2023, 6, 28), 100.0, delivery_month=13)
     assert liquid_cycle("GC") == "GJMQVZ" == LIQUID_CYCLES["GC"]
+    assert liquid_cycle("NIY") == "HMUZ"                     # yen Nikkei: quarterly, as NKD
     assert liquid_cycle("CL") == MONTH_CODES                # every month
     assert liquid_cycle("NOT_A_ROOT") == MONTH_CODES        # unknown root: every month
     assert liquid_cycle("GC", "all") == MONTH_CODES

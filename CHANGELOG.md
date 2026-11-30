@@ -7,6 +7,8 @@ compatible API, and every such break is listed here and in `docs/migrating-from-
 
 - `RollOnVolume` steps on volume only from the nearest live contract of the cycle: on SOFR
   and fed funds strips, busiest years out, it walked the front out to 2031 (spec/09 § 6.3).
+- `LIQUID_CYCLES`: `NIY` (yen-denominated Nikkei) rolls through H M U Z, as `NKD`; it rolled
+  through every month and passed through the serial January in each December roll.
 
 ## 0.0.3 (30 Nov 2026)
 

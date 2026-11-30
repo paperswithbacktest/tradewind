@@ -144,7 +144,7 @@ NYMEX, CBOT, CME listing schedules and their active months):
 | ZM (soybean meal), ZL (soybean oil) | F H K N Q U V Z | Jan Mar May Jul Aug Sep Oct Dec |
 | HE (lean hogs) | G J K M N Q V Z | Feb Apr May Jun Jul Aug Oct Dec |
 | GF (feeder cattle) | F H J K Q U V X | Jan Mar Apr May Aug Sep Oct Nov |
-| ES, MES, NQ, MNQ, YM, MYM, RTY, M2K, EMD, NKD (equity indices); ZT, ZF, ZN, TN, ZB, UB (Treasuries); 6A, 6B, 6C, 6E, 6J, 6S, 6N, 6M (currencies); SR3 | H M U Z | quarterly |
+| ES, MES, NQ, MNQ, YM, MYM, RTY, M2K, EMD, NKD, NIY (equity indices); ZT, ZF, ZN, TN, ZB, UB (Treasuries); 6A, 6B, 6C, 6E, 6J, 6S, 6N, 6M (currencies); SR3 | H M U Z | quarterly |
 
 ### 6.2 A contract that stops printing before its last trading date (PLJ23)
 
