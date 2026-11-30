@@ -29,7 +29,7 @@ Four behaviours the public documentation does not state, learned from order logs
 | `add_cash` is **queued**: invisible to `getcash` in the bar that asks, invisible to the next bar's batch check and fills, landed at the end of that pass | kept | probe `add_cash_timing`; corpus `consumer_protection…pension_product`; thirty one-step scenarios on the oracle |
 | `get_value(datas=…)` returns the value of **those positions alone** (no cash) and **applies any pending `add_cash` on the spot**; the plain `get_value()` is the value **marked once per bar** after fills and additions, unmoved by a same-bar `add_cash` or by that side effect | kept, flagged | same probe: an `order_target_value` after `add_cash` gets its whole batch checked against the new cash, a plain `sell` does not. **A read with a side effect is a defect**: the corrected default (chantier 4) applies `add_cash` at a single, documented point and makes `get_value` pure |
 | The batch pre-check prices a market order at the **close of its submission bar**, a limit or stop order at its own price; the fill is then re-checked at the fill price (an order Accepted at the pre-check can still end `Margin`) | kept | `a_new_anomaly…`: order logs, 2020-04-08 |
-| **runonce (default)**: a `next`-only indicator is computed in one pre-pass before the run, during which every feed that is **not one of its inputs sits at its last bar**; an indicator reading such a feed through a parameter sees one frozen value for the whole series. `runonce=False` steps it live. | kept, flagged | probe `foreign_feed`; corpus `a_study_in_portfolio_diversification_using_vix_options` reads VIX = 15.86 on all 9 601 bars. **The reference NAVs embed this defect**; the corrected default (chantier 4) is to step `next`-only indicators live and regenerate those NAVs. |
+| **runonce (default)**: a `next`-only indicator is computed in one pre-pass before the run, during which every feed that is **not one of its inputs sits at its last bar**; an indicator reading such a feed through a parameter sees one frozen value for the whole series. `runonce=False` steps it live. | kept, flagged | probe `foreign_feed`; corpus `a_study_in_portfolio_diversification_using_vix_options` read VIX = 15.86 on all 9 601 bars (until it set `_nextforce`, parity 0.1.54 below). **The reference NAVs embed this defect**; the corrected default (chantier 4) is to step `next`-only indicators live and regenerate those NAVs. An indicator or observer with `_nextforce` turns the pre-pass off for the whole run (parity 0.1.54) |
 
 Observed on 2026-11-03 for the `bt.*` names the codemod found missing (probes `line_ops`,
 `minperiod_add`, `minperiod_chain`, `analyzers`; scratch probes with no trade, an open trade
@@ -99,6 +99,154 @@ another indicator reads `self.data[0]` as NaN on every bar (it reads the value w
 off) raises `ZeroDivisionError` in the oracle when its window is flat (0/0); Tradewind
 returns 100. A corpus strategy with a plain RSI on a back-filled flat prefix would end in
 error on the oracle; none of the four strategies of the 0.1.47 pass does.
+
+
+### Surface the catalogue reads without a guard (2026-11-15)
+
+The codemod's dry run (PR #24) listed nine corpus strategies that read, outside any `try`
+or `hasattr`, a name the oracle has and Tradewind lacked. Each name was then observed on the
+oracle through black-box probes (`tests/oracle/strategies.py`: `private_get_value`,
+`sumn_divbyzero`, `mean_pctchange`, `bracket_orders`, `bracket_batch`,
+`bracket_batch_unchecked`, `position_by_name`), printing values (`repr`), dates, statuses
+and type or exception names only; scratch probes for the default periods and for `Mean`
+with several inputs printed values and lengths only. The public documentation gave the
+names, the parameters and the order of the bracket list:
+
+| behaviour | kept / corrected | how it was seen |
+|---|---|---|
+| `broker._get_value()` (private, called right after `add_cash` to settle it in the bar) **lands every queued addition at once** (`getcash` shows it, and so do the next bar's batch check and fills) and **marks the portfolio again**; the value is returned and is what the plain `getvalue()` reads for the rest of the bar; with nothing queued it changes nothing | kept | probe `private_get_value` (bit for bit); corpus `the_volatility_risk_premium…`, `time_varying_risk_aversion…`, `which_is_worse_heavy_tails…`, `yet_another_note_on_the_leland_s…` |
+| `bt.ind.SumN(x, period)` is the window summed like the simple average's (Python's compensated `sum`), `period` 1 by default; a window of zeros is exactly 0.0 | kept | probe `sumn_divbyzero`; corpus `a_comparative_study_of_the_macd…`, `do_options_markets_anticipate…` (held) |
+| `bt.DivByZero(x, y, zero)` is a line: `x / y`, or `zero` where `y` is 0 (a `nan` zero gives NaN), never raising | kept | same probe, a stretch of zero volumes |
+| `bt.ind.Mean` (= `Average`, `ArithmeticMean`) averages **its first input only** over `period` bars, `period` **1** by default: `Mean(roc3, roc5, roc7, roc9)` is `roc3` bit for bit, the other inputs only raise the minimum period (`Mean(ROC(2), ROC(45))`: NaN to bar 45, then `ROC(2)`) | kept, flagged | probe `mean_pctchange` and a scratch probe; corpus `exploration_of_long_short_etf_momentum…` (published) means to average four momenta and gets the 3-month one. **The strategy's intent is not what runs**: a defect of the strategy, to be fixed in the corpus, not in the engine |
+| `bt.ind.PctChange` (= `PercentChange`) is `x / x[-period] - 1.0`, `period` 30 by default -- the ratio form, which differs in the last bits from `RateOfChange`'s difference over the old value | kept | probe `mean_pctchange` |
+| `buy_bracket` / `sell_bracket` return `[entry, stop, limit]`; the entry is a `Limit` by default; the children are on the other side, same size, `Stop` at `stopprice` and `Limit` at `limitprice`, with `parent` the entry; only the last order has `transmit` true. All three are `Submitted` at once and go through the batch check as ordinary orders, in that order (a child sell funds the orders after it, a child buy spends) | kept | probes `bracket_orders`, `bracket_batch`; corpus `double_bottom_country_trading…` (which reads the list as `[entry, tp, sl]`: only names, it cancels all three alike) |
+| A child **cannot fill on the bar its entry fills**, even when that bar crosses its price; from the next bar it fills as any stop or limit | kept | probe `bracket_orders` (`default_exec`: the limit child's price inside the entry bar's range, filled two bars later) |
+| When one order of a bracket fills as a child, or ends without filling (cancelled by the strategy, `Margin`, and by extension `Expired`), **every other live order of the bracket ends right after it**, in bracket order: `Canceled` once accepted, `Rejected` while still waiting for the batch check. An entry refused by the batch check rejects its children (which then neither spend nor fund the running cash); a refused child cancels the accepted entry and rejects its sibling; an entry refused at its fill (`checksubmit` off) cancels its children; cancelling a child before the entry fills cancels the entry and the other child | kept | probes `bracket_orders`, `bracket_batch`, `bracket_batch_unchecked` (notification order checked). Expiry of a bracket order not probed |
+| `self.positionbyname` is an **attribute**: the very `Position` object of `self.position` (the first feed's); calling it, as `feasible_momentum_strategies…` does with a name, raises `TypeError`. `self.positionsbyname` maps every feed's name to its live position | kept, flagged | probe `position_by_name`. **The call is a crash on both engines** when the strategy reaches it (only when every cohort NAV is negative) |
+
+Nine names the same report shows **guarded** (`set_cashinterest`, `setslippage_perc`,
+`addcash`, `broker.Order`, `strategy.adddata`, `strategy.log`, `position_percent`,
+`get_latest_weights`, `get_market_cap`) are absent from the oracle too (checked with
+`hasattr` on live oracle objects): the guarded branch runs on both engines, nothing to add.
+
+### Parity 0.1.51 (2026-11-16)
+
+Grand remeasure on pwb-toolbox 0.1.51 (both environments aligned on 2026-11-15): 11
+divergences and 2 errors of Tradewind `d1731cd` among 850 strategies. Order logs of both
+engines through `tools/run_corpus_strategy.py --fills`, corpus strategy copies instrumented
+in the strategy itself, per-bar marks dumped from both engines; probes in
+`tests/oracle/strategies.py` (`slippage_perc`, `slippage_no_open`, `slippage_out`,
+`slippage_no_limit`, `slippage_no_match`, `slippage_strict`, `slippage_fixed`,
+`slippage_fixed_out`, `order_identity`, `indicator_owner`, `self_bound_lines`,
+`levered_negative_close`); the public documentation of the slippage parameters
+(`slip_open`, `slip_match`, `slip_limit`, `slip_out`):
+
+| behaviour | kept / corrected | how it was seen |
+|---|---|---|
+| `set_slippage_perc(p)` / `set_slippage_fixed(f)` **set the four flags too**, with their own defaults (`slip_open` true): called with the amount alone, a market order filled at the open slips. The broker's default before any call keeps `slip_open` false | kept | probes `slippage_*`; corpus `the_profitability_of_technical_analysis…`, `price_overreactions_in_the_cryptocurrency_market` (Tradewind kept the flags of its default and never slipped the open) |
+| A slipped price is **held inside the bar**: beyond the high (or under the low) it becomes the high (low) when `slip_match`, and otherwise the order is **not matched at this bar** and waits; `slip_out` lets it stand. Market orders, stops (at the open or at the stop price) alike | kept | probes `slippage_perc`, `slippage_no_match`, `slippage_out`, `slippage_fixed(_out)` |
+| A limit order reached **through the bar** fills at its price, never slipped (even with `slip_out`); one the **open** satisfies fills at the open slipped like a market order, then brought back to its limit and to the bar's **high only** (a sell limit slipped under the low fills there) when `slip_match` or `slip_limit`, else it waits; with `slip_out` the slipped open stands even past the limit | kept, flagged | probes `slippage_perc`, `slippage_strict`, `slippage_no_limit`, `slippage_fixed`. **The missing low-side bound of a limit order** is an asymmetry of the oracle, reproduced because the reference NAVs embed it |
+| The order a notification carries is a copy, yet **equal** to the one `buy`/`sell` returned: orders compare by reference, so `order in placed` and `placed.remove(order)` inside `notify_order` work. The oracle raises `AttributeError` comparing an order with a non-order and refuses to hash one; Tradewind answers unequal and hashes the reference | kept | probe `order_identity`; corpus `option_implied_currency_risk_premia` (its pending list never emptied on Tradewind: one rebalance, no other order for 36 years) |
+| An indicator's **`_owner`** is the object whose `__init__` built it: the strategy, or the parent indicator for a child | kept | probe `indicator_owner`; corpus `when_to_own_stocks_and_when_to_own_gold` (`AttributeError` on Tradewind) |
+| An indicator may bind a line to an **expression of its own bound lines** (`self.lines.mid = (self.lines.up + self.lines.lo) / 2`): the expression is computed once the lines it reads are bound | kept | probe `self_bound_lines`; corpus `analysis_of_trend_following_systems` (`RecursionError` on Tradewind) |
+| A long under a **leveraged** stock-like scheme counts `size × close` in the marked value, not margin then P&L, when the **close is zero or below** | kept | probe `levered_negative_close`; corpus `the_best_defensive_strategies…` (3x scheme, crude oil at -37.63 on 2020-04-20: one mark 0.8 M apart) |
+
+Seen and **not** reproduced: the last-bit residual of the marked value (spec/02, `cash + t`)
+still differs on about one mark in twenty when a book holds shorts
+(`is_downside_risk_priced_in_cryptocurrency_market`: 166 of 3 180 marks one or two units in
+the last place; no order of the terms and none of the term forms tried fits them all). A
+strategy can amplify it: `analysis_of_the_effect_of_covid…` compares `0.15 / 15` of a value
+one ulp apart with a 1 % threshold and trades 12 more names on 2018-06-29. Two strategies of
+the pass draw from `random` / `np.random` without a seed and are not reproducible on the
+oracle itself (`a_hamiltonian_phase_space_approach…`, `allocation_to_industry_portfolios…`).
+
+### Parity redo 0.1.51 (2026-11-18)
+
+Parity redo of Tradewind `d77d526` against pwb-toolbox 0.1.51 (papers tree `51945b9`, seed
+0): four strategies divergent. Order logs of both engines through
+`tools/run_corpus_strategy.py --fills`, corpus strategy copies instrumented in the strategy
+itself (cash, value, positions and closes printed as hex floats), probes `line_get` and
+`feed_equality` in `tests/oracle/strategies.py`:
+
+| behaviour | kept / corrected | how it was seen |
+|---|---|---|
+| `line.get(ago, size)` is a **plain slice of the preloaded buffer** ending at `ago`: a positive `ago` reads bars that have not arrived (the window is cut at the end of the buffer), and a window reaching before the first bar follows Python's slicing rules (empty, or wrapped to the end of the buffer when it ends before the first bar too) | kept, flagged | probe `line_get`; corpus `merton_s_portfolio_problem_revisited…` reads `close.get(ago=1, size=253)` -- the window ending at **tomorrow's** close -- and never traded on Tradewind (`get` returned `[]`). **Look-ahead by construction**, like the positive index of the same line |
+| While the strategy runs, a **feed compared or combined with a number, a line or another feed stands for its current close**: two distinct feeds closing at the same price are equal, so `d in longs`, `list.index(d)` and `list.remove(d)` find the other one; against anything else (`None`, a string, an order, a strategy) a feed is equal only to itself; it still hashes by identity. `get_value(datas=[...])` still takes its positions by identity | kept, flagged | probes `feed_equality`, scratch probes on the oracle; corpus `chronological_return_ordering…`: `for d in self.datas: target = w_long if d in longs ...` bought `IRF` on 2003-11-03 because its close equalled a long's. Before the run (a strategy's `__init__`) the oracle builds a line from `d == other`, whose truth value raises; Tradewind compares by identity there |
+
+Seen and **not** reproduced: the last-bit residual of the marked value (above) decides two
+divergences of this pass, each amplified by the strategy. `optimal_portfolio_choice_with_wash_sale_constraints`
+(long only) rebuilds a target from its current weight, `int(value * w / price)`, which flips
+by one share when the value moves by an ulp (2008-10-08 rebalance, ITW one share);
+`are_informed_traders_sensitive_to_regulatory_environments` tests `target_dollars == 0.0`
+on a sum of cohort budgets that cancels exactly or not depending on the value's last bit
+(F, 2004-02-11). On the first book, cash, sizes, entry prices and closes are identical on
+both engines on 335 dumped bars and the value differs on 236; the oracle's value is matched
+by `cash + t`, `t` summing **each long's entry value then its open P&L** in first-touched
+order, on 307 of the 335 bars (99 for the current `size * close` terms) -- a lead, not
+adopted: it changes the mark of every long book and needs the full corpus parity.
+
+### Parity 0.1.54 (2026-11-22)
+
+Campaign of the whole catalogue on pwb-toolbox 0.1.54, both engines in one environment, one
+frozen papers tree, every dataset pinned to one revision, seed 0 (spec/12). Divergences
+isolated with order logs of both engines (every notification, cash and value as hex floats)
+and scratch probes on the oracle, then kept as probes in `tests/oracle/strategies.py`:
+
+| behaviour | kept / corrected | how it was seen |
+|---|---|---|
+| `order.created.price` is the order's price, else the **close of its feed when the order is made** (market, close, target orders); `created.pricelimit` is `plimit`, else that same price | kept | probe `created_price`. pwb-toolbox's fill-gap audit divides the open by `created.price`: at 0.0 it gave no gap, the harness did not re-run the strategy at a reduced exposure as it did on the oracle (`absolute_momentum_a_simple_rule…`, `reconsidering_returns`, `how_to_use_gold_as_a_safe_haven` and three more: the first run identical, the published second run sized one share apart) |
+| An indicator built with **no input** (`Konst(k=0.5)`) reads its owner's first feed -- the indicator building it, else the strategy -- and follows that feed's clock even when its `next` never reads it | kept | probe `indicator_no_input`; corpus `trend_following_algorithms_on_india_s_nifty_index` (`IndexError` on Tradewind: a constant cash-rate indicator with no data had no bars) |
+| An indicator whose class sets **`_nextforce = True`** (or whose own `__init__` sets it on `self`), built anywhere in the run -- by the strategy, as another indicator's child, `once`-defining or line-binding alike -- turns the runonce pre-pass **off for the whole run**: every `next`-only indicator, forced or not, is stepped live and reads a foreign feed at the bar's date, as with `runonce=False`. An observer class with it does the same; on a strategy (class or instance) or an analyzer, or set on an indicator after it is built, it changes nothing | kept | probe `nextforce`; scratch probe of thirteen placements (each frozen or live on both engines). Corpus `a_study_in_portfolio_diversification_using_vix_options` (papers `fe3a5a8` sets it on its VIX-gated signal: Tradewind kept the pre-pass and read the last VIX on every bar, first NAV gap 1990-10-17, Sharpe 0.5051 against 0.5044), `when_to_own_stocks_and_when_to_own_gold`, `market_sentiment_and_an_overnight_anomaly` (the three catalogue strategies that set it) |
+| `broker.get_value(datas)` with **two feeds or more** returns the **cash plus the listed feeds' positions** (a feed listed twice counts twice, a flat or unlisted one adds nothing), lands any pending `add_cash` first, and the plain `getvalue()` reads **that value for the rest of the bar**; an **empty list** is the whole book (as `_get_value()`). With one feed the old rule holds (the position alone, plain value unmoved) | kept, flagged | probe `get_value_feeds`; corpus `the_risk_and_return_characteristics_of_the_buy_write_strategy_on_the_russell_index` calls `get_value(self.datas)` after `add_cash` to fold its option mark into the bar's NAV: Tradewind returned the positions alone and left the logged value one bar late (first NAV gap 1990-01-03, Sharpe 0.570 against 0.839; after the fix 2.7e-16, final NAV equal to the bit). **A read whose meaning changes with the number of feeds, and that moves the value, is a defect** (chantier 4) |
+
+**The last-bit residual of the marked value: the written cause (spec/12, criterion 1).**
+What is known. The oracle's `getvalue()` differs from `cash + size × close` (Tradewind's mark,
+the `cash + t` row above) by one unit in the last place on a few marks in a hundred; cash, sizes,
+entry prices and closes are identical on both engines on every dumped bar, so the gap is in the
+**mark alone**, never in an order's size or a fill, unless a strategy turns the mark into a
+decision. On the 0.1.54 campaign it accounts for every `within_tol` verdict (max relative gap
+4.2e-16 on the first 440 strategies, none above 1e-15). Reproduction: a **single long** is enough
+(scratch probe, eight seeds: 400 random-walk closes, one 291-share buy at 1 bp commission, held;
+163 of 3 184 marks one ulp away -- 109 above, 54 below), so neither shorts nor the first-touch order
+of several positions (the suspects of 0.1.45 and 0.1.51) are needed. Excluded, by exhaustive search
+on those marks: any expression of at most four terms over cash, size, entry price, close, the
+previous mark and the previous close (`+ - ×`, every parenthesisation), the previous mark plus the
+day's P&L, entry value plus open P&L in either association (2 578 of 3 184 at best, against 3 021
+for `cash + size × close`), five-term expressions adding the starting cash and the commission,
+`math.fsum`, a constant hidden cash and exact (rational) rounding of `cash + size × close`. Not
+known: the order or the intermediate quantity the oracle rounds through; Tradewind keeps
+`cash + t`, which matches 95 % of the marks bit for bit. **Where it can change a result**: a
+strategy that compares the value or the cash with a threshold, or truncates a size computed from it
+(`int(value × w / price)`), and lands within an ulp of the edge (`optimal_portfolio_choice_with_wash_sale_constraints`,
+`are_informed_traders_sensitive_to_regulatory_environments`, `analysis_of_the_effect_of_covid…`
+above). A scan of the frozen catalogue (`fe3a5a8`, 4 954 strategies; report `parity_0154`) finds 6
+strategies comparing `getvalue()`/`getcash()` directly, 908 more comparing a name derived from them
+with a non-zero threshold and 1 751 with zero only (solvency guards); no divergence among the first
+440 measured strategies is due to it. Such a divergence is listed by slug as "strategy decision on
+a value one ulp apart", not fixed in the engine.
+
+### API scan of the catalogue (2026-11-22)
+
+Static scan (ast) of the 5 852 `strategy.py` of papers `origin/main` (4 959 published, 893
+held) against Tradewind's live objects and the parity campaign: the surfaces the corpus uses
+that no parity run had exercised were probed on both engines (black box; probes kept in
+`tests/oracle/strategies.py` and pinned in `tests/test_api_scan.py`).
+
+| behaviour | kept / corrected | how it was seen |
+|---|---|---|
+| **Cheat on open**: with `cheat_on_open` (an engine parameter, or `self.cerebro.p.cheat_on_open = True` set in a strategy's `__init__`, read on every slice) a hook runs on every slice right after the feeds move: `prenext_open` on the first slice and while the previous step was `prenext`, `nextstart_open` once after `nextstart` (by default it calls `next_open`), `next_open` after. It sees the new bar (all its lines), the strategy's clock (`len(self)`) and the broker's mark of the previous slice. Its orders join this slice's batch (accepted and filled at this bar's open, at its close with `set_coc`) when the broker cheats on open (`set_coo(True)`, set by the engine when `cheat_on_open` is an engine parameter or a `run` keyword, not when a strategy sets the flag late), else the next slice's | kept | probes `cheat_on_open`, `cheat_on_open_engine`; corpus `on_the_predictability_of_stock_prices…`, `overnight_reversal_and_the_asymmetric_reaction_to_news`, `portfolio_construction_with_news_sentiment…` (no `next_open` was ever called on Tradewind: they never traded) |
+| An indicator read inside a cheat-on-open hook shows **this** bar's value on Tradewind, the previous bar's on the oracle (which steps indicators after the hook) | **not matched**, documented | probe `next_open2`; no corpus strategy reads an indicator there |
+| **One-cancels-others** (`oco=`): the members form one group however they name each other (`b` oco `a`, `c` oco `b`); when one ends (filled, cancelled, expired, refused) every other member waiting in the book is `Canceled`, the latest made first, after the member's own notification; a member still waiting for its batch acceptance is left to the batch (which refuses what follows a refusal) | kept | probe `oco_groups`; corpus `on_the_predictability_of_stock_prices…` and three more passing `oco=` (Tradewind dropped the argument: both band entries could fill) |
+| `coc=False` passed to `buy`/`sell` turns the broker's cheat-on-close off for that order; `coc=True` does not turn it on | kept | probe `order_coc`; corpus `overnight_reversal…` |
+| `valid=` as a `date` / `datetime` (that instant, a date at midnight) or a `timedelta` (from the bar the order is made on): the order expires on the first bar after it | kept | probe `oco_groups` (Tradewind raised `TypeError` comparing a float with a date) |
+| `order_target_value(price=)` (and `order_target_percent(price=)`) : the price sizes the order **and** is its price (a limit's limit) | kept | probe `target_value_price` (Tradewind sent a `Limit` without a price) |
+| A session-start `notify_timer` runs on the **previous** clock (`len(self)` the slices before this one, the feeds already on the new bar), gets `when` as a `datetime` (midnight on daily bars), and what its orders raise (`Submitted`...) is delivered with the next slice's notifications | kept | probe `timer_clock`; the five corpus timer strategies read neither, their NAVs were already identical |
+| `line(ago)` inside `__init__` is the line delayed by `-ago` bars (minimum period longer by as much: `Highest(close(-1), 3)` first has a value on bar 4); called inside `next` it is not a number (`float()` raises `TypeError`) | kept | probe `line_delay`; corpus `skewness_preference_and_the_popularity_of_technical_analysis` (`Highest(close(-1))`), `multi_asset_portfolio_optimization…` (catches the `TypeError` and reads `close[i]`) |
+| `cerebro.runstop()` (from a strategy, `self.env.runstop()`) ends the run after the current slice: no other bar, `stop` is called, orders still waiting are never processed | kept | probe `runstop`; held `a_fuzzy_online_portfolio_selection…` (`AttributeError` on Tradewind) |
+| A tqdm progress bar held in a strategy's attributes (or a typed strategy's) is **closed when the run ends**, normally or on an exception; the oracle leaves it open. Left open, its `__del__` calls `datetime.now()` during the interpreter's last collection, after the datetime C module is gone: on CPython 3.13 the process then exits 139 (segmentation fault) once the script is over, on either engine (pwb-toolbox's `BaseStrategy` opens one in `__init__`) | corrected (2026-11-28) | `tests/test_exit_progress_bar.py` (a subprocess must exit 0); no value of a run depends on it: `tools/nav_parity.py` identical bit for bit to `main` |
+| A percentage `CommInfoBase` with `percabs=False` divides `p.commission` itself by 100 (a subclass's `_getcommission` reading `self.p.commission` gets the converted rate) | kept | probe `broker` |
+| Timers with **several** `monthdays` / `weekdays`, `monthdays` past a short month's end (`[31]`), `monthcarry=False` after a missed day, `SESSION_END` on daily bars: the oracle fires on dates Tradewind does not (and never fires `SESSION_END` on daily bars); Tradewind fires at most once per month / week | **not matched**, À VALIDER (no corpus use) | probe `timer_rules` (tables in the API-scan report) |
+| An order placed on a feed **before its first bar** (from a timer or `prenext`): on the oracle a market or target order is accepted and never fills, a limit fills at once against the wrapped end of the buffer; `created.price` is that wrapped close. Tradewind fills them at the feed's first bar, `created.price` 0.0 | **not matched**, À VALIDER (look-ahead on the oracle) | probe `unlisted_order`; to watch in the campaign (timer strategies on indices that list late) |
 
 ## Clock and bars
 

@@ -20,6 +20,7 @@ Notifications are events on the broker's ``EventBus``, delivered at phase 12.
 from __future__ import annotations
 
 import collections
+import math
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
@@ -32,6 +33,9 @@ from .events import CorporateActionEvent, EventBus, OrderEvent, TradeEvent
 from .market import MarketState, PortfolioState
 from .models import (
     BatchState,
+    CommInfoFeeModel,
+    CompatCashBuyingPower,
+    CompatSlippage,
     FillParameters,
     FillProposal,
     ImmediateSettlement,
@@ -48,6 +52,38 @@ from .securities import ACCOUNT_CURRENCY, Bar, CashAmount, Security, SecurityHol
 from .trade import Trade
 
 _MARKET = Order.Market
+_CLOSE = Order.Close
+
+# what ``_scheme_kind`` answers for each commission class: 0 the per-order path only, 1 the
+# base formulas (vectorised), 2 a scheme of its own ``_getcommission`` (called per order)
+_SCHEME_KIND: dict = {}
+
+
+def _scheme_kind(cls) -> int:
+    kind = _SCHEME_KIND.get(cls)
+    if kind is None:
+        base = CommInfoBase
+        if (cls.getcommission is not base.getcommission or cls.confirmexec is not base.confirmexec
+                or cls.profitandloss is not base.profitandloss or cls.get_leverage is not base.get_leverage
+                or cls.stocklike is not base.stocklike):
+            kind = 0
+        else:
+            kind = 1 if cls._getcommission is base._getcommission else 2
+        _SCHEME_KIND[cls] = kind
+    return kind
+
+
+def _vector_fees(kind, comm, perc, schemes, sizes, qty, price, plist, pseudoexec=True):
+    """The fee of trading ``qty`` (float array; ``sizes`` the same as Python numbers) at
+    ``price`` (``plist`` the same as Python floats) for each order: the base formula on the
+    whole array (``abs(q) * commission * price``, or ``abs(q) * commission`` per unit), a
+    scheme's own ``_getcommission`` called once per order otherwise."""
+    a = np.abs(qty) * comm
+    fees = np.where(perc, a * price, a)
+    if (kind == 2).any():
+        for k in np.flatnonzero(kind == 2).tolist():
+            fees[k] = schemes[k]._getcommission(sizes[k], plist[k], pseudoexec=pseudoexec)
+    return fees
 
 
 @runtime_checkable
@@ -109,6 +145,24 @@ class _PositionBook(dict):
         return pos
 
 
+def _special_kind(data) -> bool:
+    """A futures contract or a continuous futures series (spec/09): its own buying power."""
+    return getattr(data, "_tw_future", None) is not None or getattr(data, "_tw_continuous", False)
+
+
+def _kind_models(data, models: ModelSet) -> ModelSet:
+    """``models`` with the buying power a futures contract (``FuturesMargin``) or a continuous
+    series (``NotTradable``) needs; any other feed gets ``models`` itself."""
+    if not _special_kind(data):
+        return models
+    from .futures import FuturesMargin, NotTradable
+
+    cls = FuturesMargin if getattr(data, "_tw_future", None) is not None else NotTradable
+    if isinstance(models.buying_power, cls):
+        return models
+    return models.replace(buying_power=cls())
+
+
 def _plain_comminfo(ci) -> bool:
     """A stock-like scheme valued by the base formulas: the mark can vectorise it."""
     cls = type(ci)
@@ -127,12 +181,14 @@ def _mark_terms(comminfo, pos, price):
     Shorts count ``size * close`` too (101 of 106 marks on a corpus long/short book,
     against 89 for entry value then P&L). The positions are taken in the order they were
     first touched (fewer last-bit differences on the corpus than the feeds' order).
-    A scheme with its own ``getvalue`` gives one term."""
+    A scheme with its own ``getvalue`` gives one term. At a close of zero or below, the
+    leveraged long counts ``size * close`` like any other (probe ``levered_negative_close``;
+    corpus ``the_best_defensive_strategies…`` on 2020-04-20, crude oil at -37.63)."""
     if not _plain_comminfo(comminfo):
         return (comminfo.getvalue(pos, price), 0.0)
     size, entry = pos.size, pos.price
     lev = comminfo.get_leverage()
-    if size < 0 or lev == 1.0:
+    if size < 0 or lev == 1.0 or not price > 0.0:
         return (size * price, 0.0)
     return (size * entry / lev, comminfo.profitandloss(size, entry, price))
 
@@ -187,12 +243,16 @@ class BackBroker(BrokerBase):
         # set by the engine for the length of a run when nobody listens (``Engine.run``):
         # the order / trade events are then not built at all
         self._tw_quiet_orders = False
+        self._tw_fill_remaining = None     # the fill pass's queue of orders left open (OCO)
         self._tw_quiet_trades = False
         # multi-currency and delayed settlement (``set_conversion``, ``set_properties``,
         # ``set_profile``): off by default, and then the mark is the oracle's
         self._fx_sources: dict = {}          # currency -> (feed, invert)
         self._foreign = False                # a security is quoted outside the account currency
         self._multi_cash = False             # the mark adds foreign balances and unsettled cash
+        # futures (spec/09): the ledger of settlement references, variation margin and margin
+        # calls, created with the first ``FutureData``; None keeps every path as before
+        self._tw_futures = None
 
     # -- cash (the account currency's balance of the cash book) -------------------------
     @property
@@ -212,6 +272,16 @@ class BackBroker(BrokerBase):
     def open_orders(self) -> list[Order]:
         return list(self.submitted) + list(self.pending)
 
+    @property
+    def futures(self):
+        """The ``FuturesBook`` of the account (spec/09): settlement references, variation
+        margin, margin calls, expiries and rolls; created on first use."""
+        if self._tw_futures is None:
+            from .futures import FuturesBook
+
+            self._tw_futures = FuturesBook()
+        return self._tw_futures
+
     # -- securities ---------------------------------------------------------------------
     def register(self, data) -> Security:
         """The security of ``data``, created (next ``SecurityId``) on first sight."""
@@ -219,7 +289,11 @@ class BackBroker(BrokerBase):
         if security is not None and security._broker is self:
             return security
         sid = len(self.securities)
-        models = self._model_overrides.get(id(data), self.models)
+        models = self._model_overrides.get(id(data))
+        if models is None:
+            models = _kind_models(data, self.models)
+        if getattr(data, "_tw_future", None) is not None:
+            _ = self.futures                          # the ledger exists from now on
         name = getattr(data, "_name", "") or f"data{sid}"
         # a feed may carry its contract terms (an option's multiplier of 100, spec/06 § 5)
         props = getattr(data, "symbol_properties", None)
@@ -269,8 +343,14 @@ class BackBroker(BrokerBase):
         old = self.models
         self.models = models
         for security in self.securities:
-            if security.models is old and id(security.feed) not in self._model_overrides:
-                security.models = models
+            feed = security.feed
+            if id(feed) in self._model_overrides:
+                continue
+            if security.models is old:
+                security.models = _kind_models(feed, models)
+            elif _special_kind(feed):
+                # a futures contract or a continuous series keeps its own buying power
+                security.models = _kind_models(feed, models)
         from .realistic import MarginAccount, MarginCallModel
 
         if margin_call is None:
@@ -420,13 +500,24 @@ class BackBroker(BrokerBase):
     def set_coo(self, coo):
         self._coo = bool(coo)
 
+    # Observed on the oracle (probes ``slippage_*``): the flags passed here replace the
+    # broker's, ``slip_open`` included -- called with the amount alone, a market order
+    # filled at the open slips (corpus ``the_profitability_of_technical_analysis…``,
+    # ``price_overreactions_in_the_cryptocurrency_market``)
     def set_slippage_perc(self, perc, slip_open=True, slip_limit=True, slip_match=True, slip_out=False):
         slip = self._compat_slippage()
         slip.perc, slip.fixed = float(perc), 0.0
+        self._compat_slip_flags(slip, slip_open, slip_limit, slip_match, slip_out)
 
     def set_slippage_fixed(self, fixed, slip_open=True, slip_limit=True, slip_match=True, slip_out=False):
         slip = self._compat_slippage()
         slip.fixed, slip.perc = float(fixed), 0.0
+        self._compat_slip_flags(slip, slip_open, slip_limit, slip_match, slip_out)
+
+    @staticmethod
+    def _compat_slip_flags(slip, slip_open, slip_limit, slip_match, slip_out):
+        slip.slip_open, slip.slip_limit = bool(slip_open), bool(slip_limit)
+        slip.slip_match, slip.slip_out = bool(slip_match), bool(slip_out)
 
     def _compat_slippage(self):
         slip = self.models.slippage
@@ -457,8 +548,9 @@ class BackBroker(BrokerBase):
         return self.positions[data]
 
     def get_value(self, datas=None, mkt=False, lever=False):
-        # Observed on the oracle: with ``datas`` the result is the value of those
-        # positions alone, without the cash -- and asking for it applies any pending
+        # Observed on the oracle: with ``datas`` of one feed the result is the value of that
+        # position alone, without the cash (two feeds or more: ``_listed_value``; an empty
+        # list: the whole book) -- and asking for it applies any pending
         # ``add_cash`` on the spot (``getcash`` reflects it from then on), which is how a
         # same-bar ``order_target_value`` after ``add_cash`` gets its batch checked against
         # the new cash while a plain ``sell`` does not (probe ``add_cash_timing``).
@@ -467,9 +559,16 @@ class BackBroker(BrokerBase):
             # bar, after that bar's fills and cash additions -- a same-bar ``add_cash`` or a
             # ``get_value(datas=...)`` that applied one does not move it until the next bar.
             return self.cash if self._value is None else self._value
+        if not datas:
+            # Observed on the oracle (probe ``get_value_feeds``): an empty list asks for the
+            # whole book -- the pending additions land, the portfolio is marked again and
+            # the plain ``getvalue()`` reads that value for the rest of the bar
+            return self._get_value()
         if self._cash_addition:
             self._land_additions()
         value = 0.0
+        if len(datas) > 1:
+            return self._listed_value(datas)
         if isinstance(datas, (list, tuple)) and len(datas) == 1:
             # the common read (``order_target_value``): one position, no scan of the book
             data = datas[0]
@@ -482,8 +581,9 @@ class BackBroker(BrokerBase):
                 if self._foreign:
                     value = value * self.fx_rates([data.security.id])[0]
             return value
+        wanted = {id(d) for d in datas}    # by identity: a feed compares equal by its close
         for data, pos in self.positions.items():
-            if data not in datas:
+            if id(data) not in wanted:
                 continue
             if not pos.size:
                 continue
@@ -500,6 +600,45 @@ class BackBroker(BrokerBase):
 
     getvalue = get_value
 
+    def _listed_value(self, datas):
+        """``get_value(datas)`` with two feeds or more. Observed on the oracle (probe
+        ``get_value_feeds``; corpus ``the_risk_and_return_characteristics_of_the_buy_write…``,
+        which calls ``get_value(self.datas)`` after ``add_cash`` to settle its option P&L
+        inside the bar): the answer is the cash **plus** the listed feeds' positions (each
+        listing counted, a flat feed adds nothing, an unlisted position is left out) --
+        not the positions alone as with one feed -- and the plain ``getvalue()`` reads that
+        same value for the rest of the bar. The pending additions landed in ``get_value``."""
+        terms = 0.0
+        for data in datas:
+            pos = self.positions.get(data)
+            if pos is None or not pos.size or len(data) == 0:
+                continue
+            e, u = _mark_terms(self.getcommissioninfo(data), pos, data.close[0])
+            m = self._security(data).properties.contract_multiplier
+            if m != 1.0:
+                e, u = e * m, u * m
+            if self._foreign:
+                r = self.fx_rates([data.security.id])[0]
+                e, u = e * r, u * r
+            terms += e
+            terms += u
+        self._value = (self._cash_total() if self._multi_cash else self.cash) + terms
+        return self._value
+
+    def _get_value(self, datas=None, lever=False):
+        """The broker's own revaluation, which four published corpus strategies call right
+        after ``add_cash`` to settle it inside the bar. Observed on the oracle (probe
+        ``private_get_value``): every queued addition lands at once (``getcash`` shows it
+        from then on, so do the next bar's batch check and fills), the portfolio is marked
+        again, and that value is both returned and what the plain ``getvalue()`` reads for
+        the rest of the bar; with nothing queued the mark is unchanged."""
+        if datas is not None:
+            return self.get_value(datas=datas, lever=lever)
+        if self._cash_addition:
+            self._land_additions()
+        self.mark(None)
+        return self._value
+
     def _mark_value(self):
         """``cash + t``, ``t`` the terms of every open position (``_mark_terms``) summed left
         to right from zero, in the order the positions were first touched."""
@@ -509,7 +648,12 @@ class BackBroker(BrokerBase):
             for data, pos in self.positions.items():
                 if not pos.size or len(data) == 0:
                     continue
-                e, u = _mark_terms(self.getcommissioninfo(data), pos, data.close[0])
+                if getattr(data, "_tw_future", None) is not None:
+                    # a futures position adds its unsettled P&L, not its notional
+                    e, u = pos.size * (data.close[0] - self._tw_futures.reference.get(
+                        data.security.id, data.close[0])), 0.0
+                else:
+                    e, u = _mark_terms(self.getcommissioninfo(data), pos, data.close[0])
                 m = self._security(data).properties.contract_multiplier
                 if m != 1.0:
                     e, u = e * m, u * m
@@ -526,7 +670,7 @@ class BackBroker(BrokerBase):
         cache = self._mark_cache
         if cache is None or cache[0] != len(order) or cache[1] != self._comminfo_key():
             cache = self._mark_cache = self._build_mark_cache()
-        _, _, ids, mult, lev, scalar_idx, cmult = cache
+        _, _, ids, mult, lev, scalar_idx, cmult, fut = cache
         pf = self.portfolio
         q = pf.quantity[ids]
         live = (q != 0) & (market.length[ids] > 0)
@@ -536,7 +680,7 @@ class BackBroker(BrokerBase):
         avg = pf.average_price[ids]
         # the entry value then the open P&L of each position (``_mark_terms``), the same
         # float operations element by element
-        levered = (q > 0) & (lev != 1.0)
+        levered = (q > 0) & (lev != 1.0) & (price > 0.0)   # at a close <= 0: size x close
         entry = np.where(levered, q * avg / lev, q * price)
         pnl = np.where(levered, q * (price - avg) * mult, 0.0)
         if scalar_idx:
@@ -546,6 +690,13 @@ class BackBroker(BrokerBase):
                     data = securities[ids[k]].feed
                     entry[k], pnl[k] = _mark_terms(self.getcommissioninfo(data), self.positions[data],
                                                    data.close[0])
+        if fut is not None:
+            # futures (spec/09 § 4): the unsettled P&L against the settlement reference, not
+            # the notional
+            refs = self._tw_futures.reference
+            ref = np.array([refs.get(int(i), 0.0) for i in ids[fut]])
+            entry[fut] = q[fut] * (price[fut] - ref)
+            pnl[fut] = 0.0
         if cmult is not None:
             # contract multipliers (options): value = quantity x price x multiplier
             entry = entry * cmult
@@ -569,8 +720,9 @@ class BackBroker(BrokerBase):
         lev = np.array([float(ci.get_leverage()) for ci in comminfos])
         scalar_idx = np.flatnonzero(~plain).tolist()
         cmult = np.array([securities[i].properties.contract_multiplier for i in order], dtype=np.float64)
+        fut = np.array([getattr(securities[i].feed, "_tw_future", None) is not None for i in order], dtype=bool)
         return (len(order), self._comminfo_key(), ids, mult, lev, scalar_idx,
-                cmult if (cmult != 1.0).any() else None)
+                cmult if (cmult != 1.0).any() else None, fut if fut.any() else None)
 
     def _comminfo_key(self):
         """Changes whenever a scheme is set, added or replaced (even in the dict directly)."""
@@ -593,12 +745,47 @@ class BackBroker(BrokerBase):
         # sees Submitted then Accepted, not Accepted twice, even though the live order
         # object has already moved on; ``executed`` is frozen with it.
         if self._tw_quiet_orders:
+            if order._tw_oco is not None and not order.alive():
+                self._tw_end_oco(order)
             return
         clone = order._snapshot()
         security = getattr(order.data, "security", None)
         ex = order.executed
         self.bus.publish(OrderEvent(self._now, 0, order.ref, security.id if security is not None else None,
                                     order.status, ex.size, ex.price, ex.comm, "", clone))
+        if order._tw_oco is not None and not order.alive():
+            self._tw_end_oco(order)
+
+    # -- one-cancels-others ------------------------------------------------------------------
+    @staticmethod
+    def _tw_link_oco(order, oco):
+        """``order`` joins the OCO group of ``oco`` (one group however the members name
+        each other: ``b`` oco ``a`` then ``c`` oco ``b`` is the group a, b, c)."""
+        group = oco._tw_oco
+        if group is None:
+            group = oco._tw_oco = [oco]
+        group.append(order)
+        order._tw_oco = group
+
+    def _tw_end_oco(self, order):
+        """``order`` of an OCO group ended (filled, cancelled, expired, refused): every other
+        member waiting in the book is cancelled now, the latest made first. Observed on the
+        oracle (probe ``oco``): the members' own notification comes first, then ``Canceled``
+        for the others in reverse creation order; a member still waiting for its batch
+        acceptance is left to it (the batch refuses what follows a refusal: ``Margin``)."""
+        group = order._tw_oco
+        for member in group:
+            member._tw_oco = None
+        remaining = self._tw_fill_remaining
+        for other in reversed(group):
+            if other is order or not other.alive() or other in self.submitted:
+                continue
+            if other in self.pending:
+                self.pending.remove(other)
+            elif remaining is not None and other in remaining:
+                remaining.remove(other)
+            other.cancel()
+            self.notify(other)
 
     # -- order entry -------------------------------------------------------------------------
     def buy(self, owner, data, size, price=None, plimit=None, exectype=None, valid=None,
@@ -606,6 +793,8 @@ class BackBroker(BrokerBase):
             histnotify=False, _checksubmit=True, **kwargs):
         order = BuyOrder(owner=owner, data=data, size=abs(size), price=price, plimit=plimit,
                          exectype=exectype, valid=valid, tradeid=tradeid, **kwargs)
+        if oco is not None:
+            self._tw_link_oco(order, oco)
         return self.submit(order, check=_checksubmit)
 
     def sell(self, owner, data, size, price=None, plimit=None, exectype=None, valid=None,
@@ -613,6 +802,8 @@ class BackBroker(BrokerBase):
              histnotify=False, _checksubmit=True, **kwargs):
         order = SellOrder(owner=owner, data=data, size=-abs(size), price=price, plimit=plimit,
                           exectype=exectype, valid=valid, tradeid=tradeid, **kwargs)
+        if oco is not None:
+            self._tw_link_oco(order, oco)
         return self.submit(order, check=_checksubmit)
 
     def submit(self, order, check=True):
@@ -654,8 +845,54 @@ class BackBroker(BrokerBase):
             self.pending.remove(order)
             order.cancel()
             self.notify(order)
+            if order._tw_bracket is not None:
+                self._tw_end_bracket(order)
             return True
         return False
+
+    # -- brackets ----------------------------------------------------------------------------
+    def _tw_link_bracket(self, legs):
+        """Tie the orders of a bracket together, as observed on the oracle (probes
+        ``bracket_orders``, ``bracket_batch``): the children name the entry as their
+        ``parent``; only the last order carries ``transmit``; a child cannot fill before
+        the bar after the entry's fill."""
+        for leg in legs:
+            leg._tw_bracket = legs
+            leg.transmit = False
+        legs[-1].transmit = True
+        for child in legs[1:]:
+            child.parent = legs[0]
+            child._tw_waiting = True
+
+    def _tw_end_bracket(self, order, remaining=None):
+        """``order`` filled as a child, or ended without filling: every other live order of
+        its bracket ends now, in bracket order -- ``Canceled`` once accepted, ``Rejected``
+        while still waiting for the batch check (observed on the oracle, probe
+        ``bracket_batch``: a refused entry rejects its children; a refused child cancels the
+        accepted entry and rejects its sibling)."""
+        for other in order._tw_bracket:
+            if other is order or not other.alive():
+                continue
+            if other in self.submitted:
+                self.submitted.remove(other)
+                other.reject(self)
+                self.notify(other)
+                continue
+            for queue in (self.pending, remaining):
+                if queue is not None and other in queue:
+                    queue.remove(other)
+            other.cancel()
+            self.notify(other)
+
+    def _tw_bracket_step(self, order, remaining, activate):
+        """After ``order`` of a bracket went through the fill phase."""
+        if order.status == Order.Completed:
+            if order.parent is None:
+                activate.extend(order._tw_bracket[1:])
+            else:
+                self._tw_end_bracket(order, remaining)
+        elif not order.alive():
+            self._tw_end_bracket(order, remaining)
 
     # -- the slice: phases 3 to 8 --------------------------------------------------------------
     def on_slice(self, s: TimeSlice) -> None:
@@ -806,6 +1043,8 @@ class BackBroker(BrokerBase):
         submitted = self.submitted
         if not submitted:
             return
+        if len(submitted) >= self._tw_vector_min and self._tw_accept_vector():
+            return
         state = BatchState(self.cash, {}, self._now)
         pending = self.pending
         while submitted:
@@ -820,6 +1059,8 @@ class BackBroker(BrokerBase):
             if not check.accepted:
                 order.margin()
                 self.notify(order)
+                if order._tw_bracket is not None:
+                    self._tw_end_bracket(order)
                 continue
             order.accept(self)
             self.notify(order)
@@ -841,6 +1082,247 @@ class BackBroker(BrokerBase):
             return data.close[0]
         return None
 
+    # -- phases 5 and 6 across the securities of a slice (spec/05 § 7.3) ---------------------
+    #
+    # A batch of at least ``_tw_vector_min`` orders whose securities all carry the default
+    # models (``ModelSet.oracle()`` without slippage at the open, a stock-like scheme
+    # without leverage, the account currency) is processed as arrays: the prices gathered
+    # from ``MarketState``, the fees and cash flows computed on the whole batch, the running
+    # cash summed left to right by ``np.add.accumulate`` -- the same float operations, in
+    # the same order, as the per-order path, so the results are identical bit for bit. The
+    # order stays the batch's: submission order at acceptance, the queue's at the fills
+    # (deterministic; it is the oracle's, which a sort by symbol would break). The order
+    # objects, positions and trades are then updated one by one, as before. Any other
+    # batch, and any order whose cash check fails at a fill, takes the per-order path.
+    _tw_vector_min = 32
+
+    def _tw_accept_vector(self) -> bool:
+        """Phase 5 on arrays; False (nothing touched) when the batch does not qualify."""
+        market = self.market
+        if market is None or self._foreign:
+            return False
+        orders = list(self.submitted)
+        n_sec = len(market.length)
+        sids, sizes, schemes, checks = [], [], [], []
+        for o in orders:
+            et = o.exectype
+            if o._tw_bracket is not None or o._tw_oco is not None or (et != _MARKET and et != _CLOSE):
+                return False
+            security = o.data.security
+            if security._broker is not self or security.id >= n_sec:
+                return False
+            models = security.models
+            bp = models.buying_power
+            if type(bp) is not CompatCashBuyingPower or type(models.fee) is not CommInfoFeeModel:
+                return False
+            ci = o.comminfo
+            if (not _scheme_kind(type(ci)) or not ci._stocklike or ci.p.leverage != 1.0
+                    or security.properties.contract_multiplier != 1.0):
+                return False
+            sids.append(security.id)
+            sizes.append(o.size)
+            schemes.append(ci)
+            checks.append(bool(o._check and bp.checksubmit))
+        # the pre-check reads the position of each order's security (registering it, in
+        # batch order, as ``check_order`` does)
+        positions = self.positions
+        for o in orders:
+            positions[o.data.security.feed]
+        ids = np.array(sids, dtype=np.int64)
+        length = market.length[ids]
+        priced = length >= 1
+        # the submission bar's close: ``close[-1]`` once the feed has two bars, ``close[0]``
+        # with one, no price (accepted, no cash) before the first
+        row = market.offsets[ids] + np.where(length >= 2, length - 2, length - 1)
+        price = np.where(priced, market.flat["close"][np.where(priced, row, 0)], 0.0)
+        qty = np.array(sizes, dtype=np.float64)
+        kind = np.array([_scheme_kind(type(ci)) for ci in schemes])
+        comm = np.array([ci._commission for ci in schemes], dtype=np.float64)
+        perc = np.array([ci._commtype == CommInfoBase.COMM_PERC for ci in schemes])
+        with np.errstate(all="ignore"):
+            # no fee is asked for an order without a price (``np.where(priced, kind, 1)``)
+            fees = _vector_fees(np.where(priced, kind, 1), comm, perc, schemes, sizes, qty, price,
+                                price.tolist())
+            delta = np.where(priced, -qty * price - fees, 0.0)
+            # running cash after each order: ``running -= cash_consumed`` (= ``-delta``), left
+            # to right; an order is refused when it leaves the running cash below zero
+            running = np.add.accumulate(np.concatenate(((self.cash,), delta)))[1:]
+            refused = (running < 0) & np.array(checks, dtype=bool) & priced
+        self.submitted.clear()
+        pending = self.pending
+        notify = None if self._tw_quiet_orders else self.notify
+        for o, bad in zip(orders, refused.tolist()):
+            if bad:
+                o.margin()
+            else:
+                o.accept(self)
+                pending.append(o)
+            if notify is not None:
+                notify(o)
+        return True
+
+    def _tw_fill_vector(self, has_bar) -> bool:
+        """Phase 6 on arrays; False (nothing touched) when the pass does not qualify."""
+        market = self.market
+        if market is None or self._foreign:
+            return False
+        orders = list(self.pending)
+        n_bar = len(has_bar)
+        account = self.cashbook.account_currency
+        seen = set()
+        live = []
+        for o in orders:
+            if (o._tw_bracket is not None or o._tw_oco is not None or o.exectype != _MARKET
+                    or o.valid is not None or not o.size):
+                return False
+            security = o.data.security
+            sid = security.id
+            if security._broker is not self or sid in seen or sid >= len(market.length):
+                return False       # two orders on one security: the per-order path
+            seen.add(sid)
+            models = security.models
+            fill = models.fill
+            slip = models.slippage
+            if (type(fill) is not NextBarFillModel or fill.coc or type(slip) is not CompatSlippage
+                    or ((slip.perc or slip.fixed) and slip.slip_open)
+                    or type(models.settlement) is not ImmediateSettlement
+                    or type(models.fee) is not CommInfoFeeModel
+                    or type(models.buying_power) is not CompatCashBuyingPower):
+                return False
+            props = security.properties
+            ci = o.comminfo
+            if (props.contract_multiplier != 1.0 or props.quote_currency != account
+                    or not _scheme_kind(type(ci)) or not ci._stocklike or ci.p.leverage != 1.0):
+                return False
+            if sid < n_bar and has_bar[sid]:
+                live.append(o)
+        if live:
+            self._tw_fill_live(live)
+        # the orders without a bar now wait, in queue order (a default fill is whole: none
+        # of the others stays open)
+        live_ids = {id(o) for o in live}
+        self.pending = collections.deque(o for o in orders if id(o) not in live_ids or o.alive())
+        return True
+
+    def _tw_fill_live(self, live) -> None:
+        positions = self.positions
+        pos = [positions[o.data] for o in live]
+        ids = np.array([o.data.security.id for o in live], dtype=np.int64)
+        sizes = [o.size for o in live]
+        schemes = [o.comminfo for o in live]
+        n = len(live)
+        # positions, sizes, entry prices and opens as arrays (one order per security)
+        S = np.array(sizes, dtype=np.float64)
+        P = np.array([p.size for p in pos], dtype=np.float64)
+        PP = np.array([p.price for p in pos], dtype=np.float64)
+        market = self.market
+        O = market.flat["open"][market.offsets[ids] + market.length[ids] - 1]   # this bar's open
+        olist = O.tolist()
+        kind = np.array([_scheme_kind(type(ci)) for ci in schemes])
+        comm = np.array([ci._commission for ci in schemes], dtype=np.float64)
+        perc = np.array([ci._commtype == CommInfoBase.COMM_PERC for ci in schemes])
+        mult = np.array([ci.p.mult for ci in schemes], dtype=np.float64)
+        opening = (P == 0) | ((P > 0) == (S > 0))
+        reversing = ~opening & (np.abs(S) > np.abs(P))
+        # the two parts of a reversal: close the old position, open the rest
+        closed_r = [-p.size if r else 0 for p, r in zip(pos, reversing.tolist())]
+        opened_r = [p.size + s if r else 0 for p, s, r in zip(pos, sizes, reversing.tolist())]
+        Cr = np.array(closed_r, dtype=np.float64)
+        Or = np.array(opened_r, dtype=np.float64)
+        with np.errstate(all="ignore"):
+            fee = _vector_fees(kind, comm, perc, schemes, sizes, S, O, olist)
+            fee_c = _vector_fees(kind * reversing, comm, perc, schemes, closed_r, Cr, O, olist)
+            fee_o = _vector_fees(kind * reversing, comm, perc, schemes, opened_r, Or, O, olist)
+            # the closing part (a reduction, or the first part of a reversal): the entry
+            # value given back plus the P&L, ``(-closed * entry) + (-closed * (price - entry)
+            # * mult)``; ``closed`` is the order's size for a reduction, ``-position`` for a
+            # reversal
+            closed = np.where(reversing, Cr, S)
+            pnl = np.where(opening, 0.0, -closed * (O - PP) * mult)
+            back = -closed * PP + pnl
+            # the cash steps of each order, in the order ``_execute`` adds them
+            step1 = np.where(opening, -(S * O), back)
+            step2 = -np.where(reversing, fee_c, fee)
+            step3 = -(Or * O)
+            step4 = -fee_o
+            # the checks of ``check_fill`` (opening: the whole order's cash; reversal: the
+            # opening part against the cash left after closing)
+            delta_open = -S * O - fee
+        nsteps = np.where(reversing, 4, 2)
+        start = np.concatenate(((0,), np.cumsum(nsteps)[:-1]))
+        flat = np.empty(int(nsteps.sum()))
+        flat[start] = step1
+        flat[start + 1] = step2
+        rev_idx = np.flatnonzero(reversing)
+        flat[start[rev_idx] + 2] = step3[rev_idx]
+        flat[start[rev_idx] + 3] = step4[rev_idx]
+        pnl_l = pnl.tolist()
+        fee_l = fee.tolist()
+        fee_c_l = fee_c.tolist()
+        fee_o_l = fee_o.tolist()
+        k0 = 0
+        cash = self.cash
+        restarts = 0
+        while k0 < n:
+            if restarts > 16:
+                # many refusals in one pass: the rest order by order
+                for k in range(k0, n):
+                    o = live[k]
+                    self._execute(o.data.security, o, FillProposal(o.size, olist[k]), self._dtnum)
+                return
+            base = int(start[k0])
+            with np.errstate(all="ignore"):
+                run = np.add.accumulate(np.concatenate(((cash,), flat[base:])))
+                before = run[start[k0:] - base]
+                ok = np.where(opening[k0:], before + delta_open[k0:] >= 0,
+                              ~(np.where(reversing[k0:],
+                                         before - Cr[k0:] * O[k0:] - fee_c[k0:] - Or[k0:] * O[k0:] - fee_o[k0:],
+                                         0.0) < 0))
+            bad = np.flatnonzero(~ok)
+            j = k0 + int(bad[0]) if bad.size else n
+            for k in range(k0, j):
+                self._tw_fill_done(live[k], pos[k], olist[k], pnl_l[k], fee_l[k], fee_c_l[k], fee_o_l[k],
+                                   schemes[k], int(kind[k]))
+            cash = float(run[int(start[j]) - base]) if j < n else float(run[-1])
+            self.cash = cash
+            if j < n:
+                # a refusal or a partial reversal: the per-order path, from the exact cash
+                o = live[j]
+                self._execute(o.data.security, o, FillProposal(o.size, olist[j]), self._dtnum)
+                cash = self.cash
+                restarts += 1
+            k0 = j + 1
+
+    def _tw_fill_done(self, order, pos, price, pnl, fee, fee_c, fee_o, ci, kind) -> None:
+        """The bookkeeping of ``_execute`` for a whole fill whose cash the batch has moved."""
+        size = order.size
+        oldprice = pos.price
+        newsize, _newprice, opened, closed = pos.update(size, price)
+        if not closed:
+            pnl = 0.0
+        if closed and opened:
+            fc, fo = fee_c, fee_o
+            if kind == 2:
+                fc, fo = ci.confirmexec(closed, price), ci.confirmexec(opened, price)
+            closedcomm, openedcomm = fc, fo
+            comm_final = closedcomm + openedcomm
+            trade_parts = (closedcomm, openedcomm)
+        else:
+            f = ci.confirmexec(size, price) if kind == 2 else fee
+            closedcomm = f if closed else 0.0
+            openedcomm = f if opened else 0.0
+            comm_final = f
+            trade_parts = None
+        dt = self._dtnum
+        order.execute(dt, size, price, closed, -closed * oldprice, closedcomm, opened, opened * price,
+                      openedcomm, 0.0, pnl)
+        security = order.data.security
+        self._account(security, comm_final, pnl)
+        order.completed()
+        self.notify(order)
+        self._update_trade(order, order.data, size, price, opened, closed, pnl, comm_final, dt, newsize,
+                           parts=trade_parts)
+
     # phase 6
     def fills(self, s: TimeSlice | None) -> None:
         """Each accepted, still-open order whose feed has a bar now: the fill model
@@ -851,9 +1333,20 @@ class BackBroker(BrokerBase):
             return
         has_bar = self.market.has_bar if (s is None and self.market is not None) else (
             s.has_bar if s is not None else None)
+        if len(pending) >= self._tw_vector_min and has_bar is not None and self._tw_fill_vector(has_bar):
+            return
         remaining = collections.deque()
+        self._tw_fill_remaining = remaining
+        activate: list = []
         while pending:
             order = pending.popleft()
+            if order._tw_bracket is not None:
+                if order._tw_waiting:
+                    remaining.append(order)
+                    continue
+                self._tw_fill_one(order, has_bar, remaining)
+                self._tw_bracket_step(order, remaining, activate)
+                continue
             data = order.data
             security = data.security
             if has_bar is not None and (security.id >= len(has_bar) or not has_bar[security.id]):
@@ -865,20 +1358,20 @@ class BackBroker(BrokerBase):
                     and not fill_model.coc):
                 # the oracle default on a plain market order: never expires, fills whole at
                 # this bar's open moved by the slippage model -- what ``fill`` computes,
-                # without building the bar and the parameters
-                proposal = FillProposal(order.size, slipped(models.slippage, security, order, data.open[0], True))
-                if self._execute(security, order, proposal, self._dtnum):
-                    remaining.append(order)
-                continue
+                # without building the bar and the parameters (a slipped open takes the
+                # general path, which holds it inside the bar)
+                o = data.open[0]
+                price = slipped(models.slippage, security, order, o, True)
+                if price == o or math.isnan(price):
+                    if self._execute(security, order, FillProposal(order.size, price), self._dtnum):
+                        remaining.append(order)
+                    continue
             bar = Bar(self._dtnum, data.open[0], data.high[0], data.low[0], data.close[0], data.volume[0])
             if fill_model.expired(order, bar):
                 order.expire()
                 self.notify(order)
                 continue
-            placed = None
-            if getattr(fill_model, "needs_placed_bar", True) and len(data) >= 2:
-                placed = Bar(data.datetime[-1], data.open[-1], data.high[-1], data.low[-1], data.close[-1],
-                             data.volume[-1])
+            placed = self._tw_placed_bar(fill_model, order, data)
             proposal = fill_model.fill(FillParameters(security, order, bar, placed, self._now, models.slippage))
             if proposal is None:
                 remaining.append(order)
@@ -886,6 +1379,46 @@ class BackBroker(BrokerBase):
             if self._execute(security, order, proposal, self._dtnum):
                 remaining.append(order)    # a part filled, the rest waits for the next bar
         self.pending = remaining
+        self._tw_fill_remaining = None
+        for child in activate:
+            child._tw_waiting = False
+
+    @staticmethod
+    def _tw_placed_bar(fill_model, order, data):
+        """The bar the order was placed on, for a fill model that prices on it (``coc``):
+        the previous bar, or this one for an order placed in a cheat-on-open hook and
+        filled in the same slice (observed on the oracle, probe ``next_open``: with
+        ``set_coc`` and ``set_coo`` such an order fills at this bar's close)."""
+        if not getattr(fill_model, "needs_placed_bar", True):
+            return None
+        if getattr(order, "_tw_placed_now", False):
+            order._tw_placed_now = False
+            ago = 0
+        elif len(data) >= 2:
+            ago = -1
+        else:
+            return None
+        lines = (data.datetime, data.open, data.high, data.low, data.close, data.volume)
+        return Bar(*(line[ago] for line in lines))
+
+    def _tw_fill_one(self, order, has_bar, remaining) -> None:
+        """The fill phase of one order, by the general path (a bracket's orders)."""
+        data = order.data
+        security = data.security
+        if has_bar is not None and (security.id >= len(has_bar) or not has_bar[security.id]):
+            remaining.append(order)
+            return
+        fill_model = security.models.fill
+        bar = Bar(self._dtnum, data.open[0], data.high[0], data.low[0], data.close[0], data.volume[0])
+        if fill_model.expired(order, bar):
+            order.expire()
+            self.notify(order)
+            return
+        placed = self._tw_placed_bar(fill_model, order, data)
+        proposal = fill_model.fill(FillParameters(security, order, bar, placed, self._now,
+                                                  security.models.slippage))
+        if proposal is None or self._execute(security, order, proposal, self._dtnum):
+            remaining.append(order)
 
     def _execute(self, security, order, proposal, dt) -> bool:
         """Fill ``proposal``; True when the order stays open (a part filled, the rest
@@ -894,6 +1427,9 @@ class BackBroker(BrokerBase):
         comminfo = order.comminfo
         models = security.models
         size, price = proposal.quantity, proposal.price
+        future = getattr(data, "_tw_future", None)
+        if future is not None and future.tick_size:
+            price = future.round_price(price)
         pos = self.positions[data]
         now = self._now
         fee = models.fee
@@ -923,7 +1459,29 @@ class BackBroker(BrokerBase):
         newsize, _newprice, opened, closed = pos.update(size, price)
         pnl = comminfo.profitandloss(-closed, oldprice, price) if closed else 0.0
         m = security.properties.contract_multiplier
-        if comminfo.stocklike:
+        if future is not None:
+            # a futures contract (spec/09 § 3): no notional changes hands; closing contracts
+            # moves their unsettled P&L (against the settlement reference), opening moves
+            # nothing; each part pays its own fee
+            pnl = pnl * m
+            settle(security, self._tw_futures.fill_flow(security.id, oldsize, closed, opened, newsize, price, m),
+                   now, cashbook)
+            if closed and opened:
+                closedcomm = order_fee(fee, security, order, closed, price, now)
+                openedcomm = order_fee(fee, security, order, opened, price, now)
+                cashbook.add(ccy, -closedcomm)
+                cashbook.add(ccy, -openedcomm)
+                closedcomm = confirm_fee(fee, security, order, closed, price)
+                openedcomm = confirm_fee(fee, security, order, opened, price)
+                comm_final = closedcomm + openedcomm
+                trade_parts = (closedcomm, openedcomm)
+            else:
+                cashbook.add(ccy, -comm)
+                comm_final = confirm_fee(fee, security, order, size, price)
+                closedcomm = comm_final if closed else 0.0
+                openedcomm = comm_final if opened else 0.0
+                trade_parts = None
+        elif comminfo.stocklike:
             if m != 1.0:
                 pnl = pnl * m
             # Observed on the oracle (probes ``reversal_fees``, ``close_cash``): a fill is
@@ -964,7 +1522,7 @@ class BackBroker(BrokerBase):
         # observed on the oracle (probe ``executed_values``): the closed part is valued at
         # the position's entry price, the opened part at the fill price
         closed_value, opened_value = -closed * oldprice, opened * price
-        if m != 1.0 and comminfo.stocklike:
+        if m != 1.0 and (comminfo.stocklike or future is not None):
             closed_value, opened_value = closed_value * m, opened_value * m
         order.execute(dt, size, price, closed, closed_value, closedcomm, opened, opened_value,
                       openedcomm, 0.0, pnl)
@@ -1014,6 +1572,10 @@ class BackBroker(BrokerBase):
 
     # phase 8
     def mark(self, s: TimeSlice | None) -> None:
+        if self._tw_futures is not None and s is not None:
+            # the daily settlement of futures positions (spec/09 § 4): their unsettled P&L
+            # moves to the cash before the mark, which it leaves unchanged
+            self._tw_futures.settle(self, s)
         self._value = self._mark_value()
         if self._tw_receivables:
             # dividends entitled and not yet paid (``dividends="pay_date"``)
@@ -1026,6 +1588,8 @@ class BackBroker(BrokerBase):
         model = self.margin_call_model
         if model is not None:
             model.check(self, s)
+        if self._tw_futures is not None:
+            self._tw_futures.check(self, s)
 
     def _update_trade(self, order, data, size, price, opened, closed, pnl, comm, dt, newsize, parts=None):
         if opened and closed:

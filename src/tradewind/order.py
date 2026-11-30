@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 import itertools
 from typing import ClassVar
 
@@ -48,6 +49,34 @@ class OrderData:
         self.dt = dt
 
 
+def _valid_num(valid, data):
+    """``valid`` as the engine's float date. Observed on the oracle (probe ``oco``, case 6):
+    a ``date`` or ``datetime`` is that instant (a date is its midnight), a ``timedelta``
+    counts from the bar the order is made on; the order expires on the first bar after it.
+    A number is already one; ``None`` never expires."""
+    if valid is None or isinstance(valid, (int, float)):
+        return valid
+    from .dateutils import date2num
+
+    if isinstance(valid, (_dt.date, _dt.datetime)):
+        return date2num(valid)
+    if isinstance(valid, _dt.timedelta):
+        try:
+            now = float(data.datetime[0]) if len(data) else 0.0
+        except (AttributeError, IndexError, TypeError):
+            now = 0.0
+        return now + valid.total_seconds() / 86400.0
+    return valid
+
+
+def _close_now(data) -> float:
+    """The close a feed shows now, 0.0 before its first bar (or for a non-feed)."""
+    try:
+        return float(data.close[0]) if len(data) else 0.0
+    except (AttributeError, IndexError, TypeError):
+        return 0.0
+
+
 class Order:
     # execution types
     Market, Close, Limit, Stop, StopLimit, StopTrail, StopTrailLimit, Historical = range(8)
@@ -60,6 +89,14 @@ class Order:
 
     Buy, Sell = 0, 1
 
+    # the orders of a ``buy_bracket`` / ``sell_bracket`` share one list (entry, stop,
+    # limit); a child waits until the bar after its entry fills (spec/02, "Bracket orders")
+    _tw_bracket: list | None = None
+    _tw_waiting = False
+    # the members of a one-cancels-others group share one list (``oco=``)
+    _tw_oco: list | None = None
+    _tw_spread = None                   # a futures all-or-none group (spec/09 § 11.3)
+
     def __init__(self, owner, data, size, price=None, plimit=None, exectype=None, valid=None,
                  ordtype=None, tradeid=0, info=None, **kwargs):
         self.ref = next(_refs)
@@ -70,11 +107,16 @@ class Order:
         self.pricelimit = plimit
         self.plimit = plimit
         self.exectype = Order.Market if exectype is None else exectype
-        self.valid = valid
+        self.valid = _valid_num(valid, data)
         self.ordtype = ordtype if ordtype is not None else (Order.Buy if size > 0 else Order.Sell)
         self.tradeid = tradeid
         self.status = Order.Created
-        self.created = OrderData(size=size, price=price or 0.0, pricelimit=plimit or 0.0, remsize=size)
+        # Observed on the oracle (probe ``created_price``): ``created.price`` is the order's
+        # price, else the close of its feed when the order is made; ``created.pricelimit`` is
+        # ``plimit``, else that same price. pwb-toolbox sizes its fill-gap audit on it.
+        cprice = price if price is not None else _close_now(data)
+        self.created = OrderData(size=size, price=cprice, pricelimit=plimit if plimit is not None else cprice,
+                                 remsize=size)
         self.executed = OrderData(remsize=size)
         self.info = dict(info or {})
         self.info.update(kwargs)
@@ -109,6 +151,26 @@ class Order:
         side = "Buy" if self.isbuy() else "Sell"
         name = getattr(self.data, "_name", "?")
         return f"Order(ref={self.ref}, {side}, {name}, size={self.size}, {self.getordername()}, {self.getstatusname()})"
+
+    # Observed on the oracle (probe ``order_identity``): the order a notification carries
+    # is not the object ``buy``/``sell`` returned, yet the two compare equal -- orders are
+    # equal when their references are, so ``order in self.pending`` and
+    # ``self.pending.remove(order)`` inside ``notify_order`` find the placed order (corpus
+    # ``option_implied_currency_risk_premia``). The oracle raises ``AttributeError`` when
+    # the other side is not an order and refuses to hash one; here a non-order is simply
+    # unequal and the hash follows the reference.
+    def __eq__(self, other):
+        if not isinstance(other, Order):
+            return NotImplemented
+        return self.ref == other.ref
+
+    def __ne__(self, other):
+        if not isinstance(other, Order):
+            return NotImplemented
+        return self.ref != other.ref
+
+    def __hash__(self):
+        return hash(self.ref)
 
     def _snapshot(self):
         """The order as it is now, for a notification: a shallow copy whose ``executed`` is

@@ -7,6 +7,10 @@ the two runs can be compared line by line. They exercise the Tier 1 and Tier 2 i
 """
 
 
+import datetime as _dt
+import math
+
+
 def build(bt):
     class Recorder(bt.Strategy):
         def __init__(self):
@@ -278,6 +282,65 @@ def build(bt):
                     self.buy(data=d0, size=4)
                 except IndexError:
                     self.sell(data=d0, size=4)
+
+    class LineGet(Recorder):
+        """``line.get(ago, size)`` at the edges of the buffer: a window ending a bar ahead, one
+        cut by the end of the buffer, one reaching before the first bar. Every reading is kept
+        and the sum of the first one steers a trade, so both the values and the NAV compare."""
+
+        CASES = ((0, 1), (0, 3), (-1, 2), (1, 1), (1, 3), (2, 2), (1, 6), (-4, 3), (0, 200),
+                 (3, 8), (-2, 7), (0, 0), (-130, 1))
+
+        def __init__(self):
+            super().__init__()
+            self.extra = {"gets": []}
+
+        def next(self):
+            super().next()
+            n = len(self)
+            c = self.datas[0].close
+            if n in (1, 2, 3, 4, 60, 118, 119, 120):
+                row = [n]
+                for ago, size in self.CASES:
+                    row.append([round(float(v), 8) for v in c.get(ago=ago, size=size)])
+                self.extra["gets"].append(row)
+            if n == 60:
+                window = c.get(ago=1, size=3)
+                if len(window) == 3 and window[-1] > c[0]:
+                    self.buy(data=self.datas[0], size=7)
+                else:
+                    self.sell(data=self.datas[0], size=7)
+
+    class FeedEquality(Recorder):
+        """A feed compared with another feed, a line, a number or ``None`` while the strategy
+        runs: ``in``, ``index``, ``==``, ``!=``, ``<`` and ``+`` are kept per bar, and a feed
+        found ``in`` a list of the others (equal closes) is bought, so the NAV compares too."""
+
+        def __init__(self):
+            super().__init__()
+            self.extra = {"cmp": []}
+
+        def next(self):
+            super().next()
+            a, b, c, d = self.datas
+            others = [b, c, d]
+            row = [len(self), a in others, a == b, a != b, b.close == a, a == None, a == "x",
+                   a == float(a.close[0]), a < b, round(a + 1.0, 8), round(b - a, 8)]
+            try:
+                row.append(others.index(a))
+            except ValueError:
+                row.append(None)
+            self.extra["cmp"].append(row)
+            if row[1] and not self.getposition(a).size:
+                self.buy(data=a, size=3)
+
+        @staticmethod
+        def oracle_frames(fr):
+            out = dict(fr)
+            twin = fr["S1"].copy()
+            twin.loc[twin.index[::7], "close"] = fr["S0"]["close"].iloc[::7].values   # equal closes
+            out["S1"] = twin
+            return out
 
     class ReverseShortfall(Recorder):
         """A short, then buys sized to 99.9 % of the cash at the close that both close the
@@ -1147,7 +1210,817 @@ def build(bt):
     class ShortFillDeficitChecked(ShortFillDeficit):
         params = (("checksubmit", True),)
 
+    class PrivateGetValue(Recorder):
+        """``broker._get_value()`` right after ``add_cash`` (corpus: four published
+        strategies settle a synthetic sleeve inside the bar this way): what it returns, and
+        what ``getcash`` / ``getvalue`` read before and after it, in that bar and the next;
+        an order placed after it; a call with no addition queued."""
+
+        def __init__(self):
+            super().__init__()
+            self.extra = {"rows": []}
+
+        def _row(self, tag, r=None):
+            b = self.broker
+            self.extra["rows"].append((getattr(self, "tw_step", 0), tag, repr(b.getcash()), repr(b.getvalue()),
+                                       None if r is None else repr(r)))
+
+        def next(self):
+            super().next()
+            self.tw_step = getattr(self, "tw_step", 0) + 1  # ``next`` starts once S3 lists
+            n = self.tw_step
+            d0, d1 = self.datas[:2]
+            self._row("top")
+            if n == 2:
+                self.buy(data=d0, size=300)
+                self.sell(data=d1, size=100)
+            if n in (6, 9, 15):
+                self.broker.add_cash(1234.5 * n)
+                self._row("added")
+                self._row("settled", self.broker._get_value())
+                self._row("again", self.broker._get_value())
+            if n == 9:
+                # sized on the settled cash: accepted only if the batch sees it
+                self.buy(data=d0, size=int(self.broker.getcash() / d0.close[0]))
+            if n == 12:
+                self._row("plain", self.broker._get_value())
+            if n == 15:
+                self.broker.add_cash(-500.25)
+                self.broker.add_cash(77.125)
+                self._row("two", self.broker._get_value())
+                self.order_target_value(d1, target=0.0)
+
+    class SumNDivByZero(Recorder):
+        """``bt.ind.SumN`` and ``bt.DivByZero`` as the corpus builds a volume-weighted price
+        (``a_comparative_study_of_the_macd…``) and counts flat closes (``do_options_markets…``):
+        values bit for bit, zero volumes on a stretch of S0, a NaN-led next-only line."""
+
+        @staticmethod
+        def oracle_frames(fr):
+            import numpy as np
+
+            out = {}
+            for i, (k, f) in enumerate(fr.items()):
+                f = f.copy()
+                rng = np.random.default_rng(100 + i)
+                f["volume"] = np.round(rng.uniform(1e3, 5e5, len(f)) * (1 + i))
+                if k == "S0":
+                    f.iloc[40:52, f.columns.get_loc("volume")] = 0.0
+                    f.iloc[70:74, f.columns.get_loc("close")] = f["close"].iloc[69]
+                out[k] = f
+            return out
+
+        def __init__(self):
+            super().__init__()
+
+            class Flat(bt.Indicator):
+                lines = ("flat",)
+
+                def __init__(self):
+                    self.addminperiod(2)
+
+                def next(self):
+                    self.l.flat[0] = 1.0 if self.data.close[0] == self.data.close[-1] else 0.0
+
+            class Vwap(bt.Indicator):
+                lines = ("vw", "raw")
+                params = (("period", 5),)
+
+                def __init__(self):
+                    d = self.data
+                    pv = (d.high + d.low + d.close) / 3.0 * d.volume
+                    self.l.vw = bt.DivByZero(bt.ind.SumN(pv, period=self.p.period),
+                                             bt.ind.SumN(d.volume, period=self.p.period), 0.0)
+                    self.l.raw = bt.ind.SumN(pv, period=self.p.period)
+
+            self.vw = [Vwap(d, period=p) for d, p in zip(self.datas[:3], (5, 12, 3))]
+            self.nanzero = bt.DivByZero(self.datas[0].close, self.datas[0].volume, float("nan"))
+            self.flat = bt.ind.SumN(Flat(self.datas[0]).flat, period=6)
+            self.sum_close = bt.ind.SumN(self.datas[1].close, period=20)
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            self.extra["rows"].append((
+                len(self), [repr(v.vw[0]) for v in self.vw], [repr(v.raw[0]) for v in self.vw],
+                [len(v) for v in self.vw], repr(self.nanzero[0]), repr(self.flat[0]),
+                repr(self.sum_close[0])))
+            d0 = self.datas[0]
+            if self.flat[0] > 0 and not self.getposition(d0).size:
+                self.buy(data=d0, size=50)
+            elif d0.close[0] > self.vw[0].vw[0] > 0 and self.getposition(d0).size:
+                self.close(data=d0)
+
+    class MeanPctChange(Recorder):
+        """``bt.ind.Mean(*rocs)`` and ``bt.ind.PctChange(close, period=1)`` as the corpus
+        writes them (``exploration_of_long_short_etf_momentum…``), feeding a standard
+        deviation with ``movav=SMA``; ``Mean`` with an explicit period too."""
+
+        def __init__(self):
+            super().__init__()
+
+            class Signal(bt.Indicator):
+                lines = ("avg_mom", "vol")
+                params = (("mom_periods", [3, 5, 7, 9]), ("vol_period", 6))
+
+                def __init__(self):
+                    moms = [bt.ind.RateOfChange(self.data.close, period=p) for p in self.p.mom_periods]
+                    self._mom_mean = bt.ind.Mean(*moms)
+                    daily_ret = bt.ind.PctChange(self.data.close, period=1)
+                    self._vol = bt.ind.StandardDeviation(daily_ret, period=self.p.vol_period, movav=bt.ind.SMA)
+
+                def next(self):
+                    self.lines.avg_mom[0] = self._mom_mean[0]
+                    self.lines.vol[0] = self._vol[0]
+
+            self.sig = [Signal(d) for d in self.datas[:3]]
+            self.mean4 = bt.ind.Mean(self.datas[1].close, period=4)
+            self.pct = [bt.ind.PctChange(self.datas[2].close), bt.ind.PercentChange(self.datas[2], period=3)]
+            self.avg = bt.ind.Average(self.datas[0].close, period=7)
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            self.extra["rows"].append((
+                len(self), [repr(s.avg_mom[0]) for s in self.sig], [repr(s.vol[0]) for s in self.sig],
+                repr(self.mean4[0]), [repr(p[0]) for p in self.pct], repr(self.avg[0]),
+                [len(s) for s in self.sig]))
+            if len(self) % 5:
+                return
+            moms = [(d, s.avg_mom[0]) for d, s in zip(self.datas[:3], self.sig)]
+            best = max(moms, key=lambda x: x[1])[0]
+            for d, _ in moms:
+                self.order_target_percent(d, target=0.6 if d is best else 0.0)
+
+    class BracketOrders(Recorder):
+        """``buy_bracket`` / ``sell_bracket`` (corpus ``double_bottom_country_trading…``):
+        the three orders returned, their notifications, which child fills, the other one
+        cancelled, a parent cancelled before it fills, a child cancelled by hand."""
+
+        def __init__(self):
+            super().__init__()
+            self.extra = {"brackets": [], "rows": []}
+            self.br = {}
+
+        def _keep(self, tag, orders):
+            self.br[tag] = orders
+            self.extra["brackets"].append((len(self), tag, [
+                (o.getordername(), o.isbuy(), o.size, repr(o.price), o.getstatusname(),
+                 None if o.parent is None else orders.index(o.parent),
+                 bool(o.transmit))
+                for o in orders]))
+
+        def notify_order(self, order):
+            super().notify_order(order)
+            for tag, orders in self.br.items():
+                if any(order.ref == o.ref for o in orders):
+                    which = [o.ref for o in orders].index(order.ref)
+                    self.extra["rows"].append((len(self), tag, which, order.getstatusname(),
+                                               float(order.executed.size), repr(order.executed.price),
+                                               [o.getstatusname() for o in orders], order.alive()))
+
+        def next(self):
+            super().next()
+            self.tw_step = getattr(self, "tw_step", 0) + 1  # ``next`` starts once S3 lists
+            n = self.tw_step
+            d0, d1, d2 = self.datas[:3]
+            c0, c1, c2 = d0.close[0], d1.close[0], d2.close[0]
+            if n == 3:
+                self._keep("limit_entry", self.buy_bracket(data=d0, size=40, price=c0 * 0.995,
+                                                           exectype=bt.Order.Limit,
+                                                           limitprice=c0 * 1.03, stopprice=c0 * 0.97))
+                self._keep("market_entry", self.buy_bracket(data=d1, size=30, exectype=bt.Order.Market,
+                                                            limitprice=c1 * 1.02, stopprice=c1 * 0.98))
+                self._keep("never_fills", self.buy_bracket(data=d2, size=20, price=c2 * 0.7,
+                                                           limitprice=c2 * 0.8, stopprice=c2 * 0.6))
+            if n == 10:
+                self.cancel(self.br["never_fills"][0])
+            if n == 40:
+                self._keep("short", self.sell_bracket(data=d0, size=25, exectype=bt.Order.Market,
+                                                      stopprice=c0 * 1.04, limitprice=c0 * 0.96))
+                self._keep("cancel_child", self.buy_bracket(data=d1, size=15, exectype=bt.Order.Market,
+                                                            limitprice=c1 * 1.5, stopprice=c1 * 0.5))
+                self._keep("child_first", self.buy_bracket(data=d2, size=10, price=c2 * 0.5,
+                                                           limitprice=c2 * 0.9, stopprice=c2 * 0.4))
+            if n == 45:
+                self.cancel(self.br["cancel_child"][1])
+                self.cancel(self.br["child_first"][2])
+            if n == 50:
+                self.cancel(self.br["child_first"][0])
+            if n == 60:
+                self._keep("default_exec", self.buy_bracket(data=d0, size=12, price=c0,
+                                                            limitprice=c0 * 1.01, stopprice=c0 * 0.99))
+            if n == 80:
+                self._keep("stop_entry", self.buy_bracket(data=d1, size=11, price=c1 * 1.01,
+                                                          exectype=bt.Order.Stop,
+                                                          limitprice=c1 * 1.08, stopprice=c1 * 0.95))
+
+    class PositionByName(Recorder):
+        """``self.positionbyname`` (corpus ``feasible_momentum_strategies…`` calls it with a
+        name): what kind of object it is, which feed's position it reads, and what calling
+        it does."""
+
+        def __init__(self):
+            super().__init__()
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            self.tw_step = getattr(self, "tw_step", 0) + 1  # ``next`` starts once S3 lists
+            n = self.tw_step
+            if n == 2:
+                self.buy(data=self.datas[0], size=7)
+                self.sell(data=self.datas[1], size=3)
+            if n in (1, 5):
+                p = self.positionbyname
+                try:
+                    called = repr(p("S1").size)
+                except TypeError as e:
+                    called = type(e).__name__
+                self.extra["rows"].append((n, type(p).__name__, p.size, repr(p.price),
+                                           p is self.position, p is self.getposition(self.datas[0]),
+                                           p.size == self.getpositionbyname("S1").size,
+                                           self.positionsbyname["S1"].size, called))
+
+    class BracketBatch(Recorder):
+        """Brackets inside the batch pre-check: whether a bracket's children weigh on the
+        running cash of the orders placed after them, a parent refused (Margin) with its
+        children, a bracket placed with ``checksubmit`` off."""
+
+        params = (("checksubmit", True),)
+
+        def __init__(self):
+            super().__init__()
+            if not self.p.checksubmit:
+                self.broker.set_checksubmit(False)
+            self.extra = {"rows": []}
+            self.br = []
+
+        def notify_order(self, order):
+            super().notify_order(order)
+            for k, orders in enumerate(self.br):
+                refs = [o.ref for o in orders]
+                if order.ref in refs:
+                    self.extra["rows"].append((len(self), k, refs.index(order.ref), order.getstatusname(),
+                                               repr(order.executed.price)))
+
+        def next(self):
+            super().next()
+            self.tw_step = getattr(self, "tw_step", 0) + 1  # ``next`` starts once S3 lists
+            n = self.tw_step
+            d0, d1, d2 = self.datas[:3]
+            cash = self.broker.getcash()
+            if n == 2:
+                # the children's sells would fund the next buy if they counted
+                size = int(0.6 * cash / d0.close[0])
+                self.br.append(self.buy_bracket(data=d0, size=size, exectype=bt.Order.Market,
+                                                limitprice=d0.close[0] * 1.2, stopprice=d0.close[0] * 0.8))
+                self.buy(data=d1, size=int(0.6 * cash / d1.close[0]))
+            if n == 20:
+                for d in self.datas:
+                    self.close(data=d)
+                for o in self.br[0][1:]:
+                    self.cancel(o)
+            if n == 25:
+                # a short bracket: its buy children would drain the running cash
+                size = int(0.9 * cash / d1.close[0])
+                self.br.append(self.sell_bracket(data=d1, size=size, exectype=bt.Order.Market,
+                                                 stopprice=d1.close[0] * 1.2, limitprice=d1.close[0] * 0.8))
+                self.buy(data=d2, size=int(0.5 * cash / d2.close[0]))
+            if n == 40:
+                for d in self.datas:
+                    self.close(data=d)
+                for o in self.br[1][1:]:
+                    self.cancel(o)
+            if n == 45:
+                # a parent too large: refused, and its children?
+                self.br.append(self.buy_bracket(data=d2, size=int(3 * cash / d2.close[0]), exectype=bt.Order.Market,
+                                                limitprice=d2.close[0] * 1.05, stopprice=d2.close[0] * 0.95))
+                self.buy(data=d0, size=10)
+            if n == 60:
+                # children refused by the pre-check while their parent is accepted
+                self.buy(data=d0, size=int(0.95 * cash / d0.close[0]))
+                size = int(0.5 * cash / d1.close[0])
+                self.br.append(self.sell_bracket(data=d1, size=size, exectype=bt.Order.Market,
+                                                 stopprice=d1.close[0] * 1.2, limitprice=d1.close[0] * 0.8))
+                self.buy(data=d2, size=3)
+
+    class BracketBatchUnchecked(BracketBatch):
+        params = (("checksubmit", False),)
+
+    class SlippagePerc(Recorder):
+        """``broker.set_slippage_perc`` / ``set_slippage_fixed`` called with only the amount
+        (corpus ``the_profitability_of_technical_analysis…``,
+        ``price_overreactions_in_the_cryptocurrency_market``), then with each flag turned:
+        market orders at the open (buys and sells, a large slip that leaves the bar's range),
+        limit, stop and close orders. The fill prices say which flag moves what."""
+
+        params = (("slip", ("perc", 0.01, {})),)
+
+        def __init__(self):
+            super().__init__()
+            kind, amount, flags = self.p.slip
+            if kind == "perc":
+                self.broker.set_slippage_perc(amount, **flags)
+            else:
+                self.broker.set_slippage_fixed(amount, **flags)
+            self.tw_step = 0
+
+        def next(self):
+            super().next()
+            self.tw_step += 1  # ``next`` starts once S3 has listed
+            n = self.tw_step
+            d0, d1, d2 = self.datas[:3]
+            c0, c1 = d0.close[0], d1.close[0]
+            if n in (2, 9, 16, 30):
+                self.buy(data=d0, size=40)
+                self.sell(data=d1, size=30)
+            if n in (5, 12, 23):
+                self.sell(data=d0, size=40)
+                self.buy(data=d1, size=30)
+            if n == 34:
+                self.buy(data=d2, size=20, exectype=bt.Order.Limit, price=d2.close[0] * 0.995)
+                self.sell(data=d2, size=10, exectype=bt.Order.Limit, price=d2.close[0] * 1.005)
+                self.buy(data=d0, size=15, exectype=bt.Order.Limit, price=c0 * 1.03)   # marketable
+            if n == 40:
+                self.buy(data=d1, size=12, exectype=bt.Order.Stop, price=c1 * 1.004)
+                self.sell(data=d0, size=12, exectype=bt.Order.Stop, price=c0 * 0.996)
+                self.sell(data=d2, size=8, exectype=bt.Order.Stop, price=d2.close[0] * 1.05)  # gapped
+            if n == 50:
+                self.buy(data=d2, size=9, exectype=bt.Order.Close)
+                self.sell(data=d1, size=9, exectype=bt.Order.Close)
+            if n == 60:
+                for d in self.datas:
+                    self.close(data=d)
+            if n in (64, 72):
+                # limits and stops a few bars away: filled through the bar, not at the open
+                for k, d in enumerate(self.datas[:3]):
+                    c = d.close[0]
+                    self.buy(data=d, size=5 + k, exectype=bt.Order.Limit, price=c * (0.992 - 0.002 * k))
+                    self.sell(data=d, size=5 + k, exectype=bt.Order.Limit, price=c * (1.008 + 0.002 * k))
+                    self.buy(data=d, size=3 + k, exectype=bt.Order.Stop, price=c * (1.004 + 0.002 * k))
+                    self.sell(data=d, size=3 + k, exectype=bt.Order.Stop, price=c * (0.996 - 0.002 * k))
+            if n == 82:
+                for d in self.datas:
+                    self.close(data=d)
+
+    class SlippageNoOpen(SlippagePerc):
+        params = (("slip", ("perc", 0.01, {"slip_open": False})),)
+
+    class SlippageOut(SlippagePerc):
+        params = (("slip", ("perc", 0.01, {"slip_out": True})),)
+
+    class SlippageNoLimit(SlippagePerc):
+        params = (("slip", ("perc", 0.01, {"slip_limit": False})),)
+
+    class SlippageNoMatch(SlippagePerc):
+        params = (("slip", ("perc", 0.01, {"slip_match": False})),)
+
+    class SlippageStrict(SlippagePerc):
+        params = (("slip", ("perc", 0.01, {"slip_match": False, "slip_limit": False})),)
+
+    class SlippageFixed(SlippagePerc):
+        params = (("slip", ("fixed", 0.9, {})),)
+
+    class SlippageFixedOut(SlippagePerc):
+        params = (("slip", ("fixed", 0.9, {"slip_out": True, "slip_open": True})),)
+
+    class OrderIdentity(Recorder):
+        """The order a notification carries against the one ``buy`` returned (corpus
+        ``option_implied_currency_risk_premia`` keeps its placed orders in a list and
+        removes them in ``notify_order``): identity, equality, membership."""
+
+        def __init__(self):
+            super().__init__()
+            self.placed = []
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            if not getattr(self, "tw_done", False):
+                self.tw_done = True
+                self.placed.append(self.buy(data=self.datas[0], size=5))
+                self.placed.append(self.sell(data=self.datas[1], size=3))
+
+        def notify_order(self, order):
+            super().notify_order(order)
+            for p in self.placed:
+                self.extra["rows"].append((order.ref - p.ref, order.getstatusname(), order is p, order == p,
+                                           order != p, order in self.placed, self.placed.index(order) if order in self.placed else None))
+            if order.status == order.Completed and order in self.placed:
+                self.placed.remove(order)
+                self.extra["rows"].append(("removed", len(self.placed)))
+
+    class OwnerLine(bt.Indicator):
+        lines = ("x",)
+
+        def __init__(self):
+            self.lines.x = self.data
+            o = self._owner
+            OWNER_SEEN.append(("child", type(o).__name__ == "OwnerHolder"))
+
+    class OwnerHolder(bt.Indicator):
+        lines = ("y",)
+
+        def __init__(self):
+            o = self._owner
+            OWNER_SEEN.append(("indicator", o is BUILDING[-1], o.getdatabyname("S1") is o.datas[1]))
+            self.kid = OwnerLine(self.data)
+            self.lines.y = self.kid.x
+
+    OWNER_SEEN = []
+    BUILDING = []
+
+    class IndicatorOwner(Recorder):
+        """``self._owner`` inside an indicator's ``__init__`` (corpus
+        ``when_to_own_stocks_and_when_to_own_gold`` reaches the strategy's feeds by name
+        through it): the strategy for an indicator it builds, the parent for a child."""
+
+        def __init__(self):
+            super().__init__()
+            BUILDING.append(self)
+            del OWNER_SEEN[:]
+            self.h = OwnerHolder(self.datas[0])
+            self.sma = bt.indicators.SMA(self.datas[1], period=3)
+            self.extra = {"rows": list(OWNER_SEEN) + [("sma", self.sma._owner is self)]}
+
+        def next(self):
+            super().next()
+            self.extra["rows"].append((len(self), round(self.h.y[0], 8)))
+
+    class SelfBound(bt.Indicator):
+        lines = ("upper", "lower", "middle", "spread")
+        params = (("period", 6),)
+
+        def __init__(self):
+            self.addminperiod(self.p.period)
+            self.lines.upper = bt.indicators.Highest(self.data.high, period=self.p.period)
+            self.lines.lower = bt.indicators.Lowest(self.data.low, period=self.p.period)
+            self.lines.middle = (self.lines.upper + self.lines.lower) / 2.0
+            self.lines.spread = self.l.upper - self.lines.middle
+
+    class SelfBoundLines(Recorder):
+        """An indicator binding a line to an expression of its own bound lines (corpus
+        ``analysis_of_trend_following_systems``' Donchian channel, ``RecursionError`` on
+        Tradewind 0.0.2), read from the strategy and through a line built on it."""
+
+        def __init__(self):
+            super().__init__()
+            self.dc = SelfBound(self.datas[0])
+            self.after = (self.dc.middle + self.dc.upper) / 2.0
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            r = lambda x: None if math.isnan(x) else round(x, 9)
+            self.extra["rows"].append((len(self), r(self.dc.upper[0]), r(self.dc.lower[0]), r(self.dc.middle[0]),
+                                       r(self.dc.spread[0]), r(self.after[0]), r(self.dc.middle[-1])))
+            if len(self) % 9 == 0:
+                d = self.datas[0]
+                if d.high[0] >= self.dc.upper[-1]:
+                    self.buy(data=d, size=10)
+                elif self.getposition(d).size:
+                    self.close(data=d)
+
+    class LeveredNegativeClose(Recorder):
+        """A long under a leveraged stock-like scheme marked at a close of zero and below
+        (corpus ``the_best_defensive_strategies…``: crude oil at -37.63 on 2020-04-20, a
+        3x scheme set in place): the marked value against ``size * close``."""
+
+        @staticmethod
+        def oracle_frames(fr):
+            out = dict(fr)
+            f = fr["S0"].copy()
+            k = f.index
+            for i, c in ((40, 5.0), (41, 0.0), (42, -1.0), (43, -37.63), (44, 1e-9), (45, 20.0)):
+                f.loc[k[i], "close"] = c
+                f.loc[k[i], "low"] = min(c, f.loc[k[i], "low"])
+            out["S0"] = f
+            return out
+
+        def __init__(self):
+            super().__init__()
+            self.broker.setcommission(commission=0.0, leverage=3.0)
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            n = len(self)
+            if n == 32:
+                self.buy(data=self.datas[0], size=100)
+                self.sell(data=self.datas[1], size=50)
+                self.buy(data=self.datas[2], size=40)
+            self.extra["rows"].append((n, self.datas[0].close[0], repr(self.broker.getvalue()),
+                                       repr(self.broker.get_value(datas=[self.datas[0]]))))
+
+    class CreatedPrice(Recorder):
+        """``order.created.price`` / ``.pricelimit`` of every kind of order (parity 0.1.54):
+        pwb-toolbox reads ``created.price`` as the price a market order was sized on."""
+
+        def __init__(self):
+            super().__init__()
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            self._n = getattr(self, "_n", 0) + 1
+            n, d = self._n, self.datas[0]
+            if n == 2:
+                self.buy(data=d, size=1)
+            if n == 3:
+                self.buy(data=d, size=1, exectype=bt.Order.Limit, price=round(d.close[0] * 0.99, 2))
+            if n == 4:
+                self.sell(data=d, size=1, exectype=bt.Order.Stop, price=round(d.close[0] * 0.97, 2))
+            if n == 5:
+                self.order_target_size(data=self.datas[1], target=5)
+            if n == 6:
+                self.buy(data=d, size=1, price=99.0)
+            if n == 7:
+                self.close(data=self.datas[1])
+            if n == 8:
+                self.buy(data=d, size=1, exectype=bt.Order.StopLimit, price=round(d.close[0] * 1.2, 2),
+                         plimit=round(d.close[0] * 1.21, 2))
+
+        def notify_order(self, order):
+            super().notify_order(order)
+            if order.status == order.Submitted:
+                self.extra["rows"].append((order.ref - self._first_ref(order), order.data._name,
+                                           repr(order.created.price), repr(order.created.pricelimit)))
+
+        def _first_ref(self, order):
+            if not hasattr(self, "_ref0"):
+                self._ref0 = order.ref
+            return self._ref0
+
+    class NoInputConstant(bt.Indicator):
+        lines = ("r",)
+        params = (("k", 0.25),)
+
+        def next(self):
+            self.lines.r[0] = self.p.k + len(self)
+
+    class NoInputClose(bt.Indicator):
+        lines = ("q",)
+
+        def next(self):
+            self.lines.q[0] = self.data.close[0]
+
+    class IndicatorNoInput(Recorder):
+        """An indicator built with no input (parity 0.1.54, corpus
+        ``trend_following_algorithms_on_india_s_nifty_index``): it follows the strategy's
+        first feed, whether its ``next`` reads it or not."""
+
+        def __init__(self):
+            super().__init__()
+            self.konst = NoInputConstant(k=0.5)
+            self.close0 = NoInputClose()
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            self.extra["rows"].append((len(self), len(self.konst), self.konst.r[0], len(self.close0),
+                                       self.close0.q[0]))
+
+
+    # -- API scan of the catalogue (2026-11-22): surfaces the corpus uses that no parity
+    # run had exercised (``reports/api_scan`` of the handoff, spec/02 "API scan")
+
+    class CheatOnOpen(Recorder):
+        """``self.cerebro.p.cheat_on_open = True`` in ``__init__`` with ``set_coo`` and
+        ``set_coc`` (corpus ``on_the_predictability_of_stock_prices…``,
+        ``overnight_reversal…``, ``portfolio_construction_with_news_sentiment…``):
+        ``next_open`` sees the new bar's open, buys at the open with ``coc=False``, places
+        OCO bands and stops; ``next`` closes at the close and cancels the rest."""
+
+        def __init__(self):
+            super().__init__()
+            self.broker.set_coo(True)
+            self.broker.set_coc(True)
+            self.cerebro.p.cheat_on_open = True
+            self.day = []
+            self.extra = {"rows": []}
+
+        def prenext_open(self):
+            self.extra["rows"].append(("prenext_open", len(self), self.datas[0].datetime.date(0).isoformat()))
+
+        def next_open(self):
+            n = len(self)
+            self.extra["rows"].append(("next_open", n, self.datas[0].datetime.date(0).isoformat(),
+                                       round(self.broker.getvalue(), 6)))
+            nav = self.broker.getvalue()
+            for i, d in enumerate(self.datas[:3]):
+                op = d.open[0]
+                size = int(0.25 * nav / op)
+                if n % 3 == 0:
+                    b = self.buy(data=d, size=size, exectype=bt.Order.Limit, price=op * 0.996)
+                    s = self.sell(data=d, size=size, exectype=bt.Order.Limit, price=op * 1.004, oco=b)
+                    self.day += [b, s, self.sell(data=d, size=size, exectype=bt.Order.Stop, price=op * 0.99),
+                                 self.buy(data=d, size=size, exectype=bt.Order.Stop, price=op * 1.01)]
+                elif (n + i) % 2:
+                    self.buy(data=d, size=size, coc=False)
+                else:
+                    self.sell(data=d, size=size, coc=False)
+
+        def next(self):
+            super().next()
+            for o in self.day:
+                if o.alive():
+                    self.cancel(o)
+            self.day = []
+            for d in self.datas[:3]:
+                if self.getposition(d).size:
+                    self.close(d)
+
+    class CheatOnOpenEngine(Recorder):
+        """``Cerebro(cheat_on_open=True)`` (the broker cheats on open too): a target order in
+        ``next_open`` fills at that bar's open; ``nextstart_open`` once, after the warm-up."""
+
+        def __init__(self):
+            super().__init__()
+            self.sma = bt.ind.SMA(self.datas[0].close, period=5)
+            self.extra = {"rows": []}
+
+        def nextstart_open(self):
+            self.extra["rows"].append(("nextstart_open", len(self)))
+            self.next_open()
+
+        def next_open(self):
+            n = len(self)
+            if n % 4 == 0:
+                self.order_target_percent(self.datas[0], target=0.9 if n % 8 else 0.0)
+
+    CheatOnOpenEngine.oracle_cerebro = {"cheat_on_open": True}
+
+    class OcoGroups(Recorder):
+        """``oco=``: a fill, a cancel, an expiry (``valid`` as a date, a datetime, a
+        timedelta) and a refusal of one member; three members; a chain."""
+
+        def next(self):
+            super().next()
+            self._n = getattr(self, "_n", 0) + 1
+            n, d = self._n, self.datas[0]
+            c = d.close[0]
+            today = d.datetime.date(0)
+            if n == 3:
+                a = self.buy(data=d, size=5, exectype=bt.Order.Limit, price=c * 0.995)
+                self.sell(data=d, size=5, exectype=bt.Order.Limit, price=c * 1.005, oco=a)
+            if n == 10:
+                a = self.buy(data=d, size=5, exectype=bt.Order.Limit, price=c * 0.98)
+                self.sell(data=d, size=5, exectype=bt.Order.Stop, price=c * 0.97, oco=a)
+                self.sell(data=d, size=5, exectype=bt.Order.Limit, price=c * 1.02, oco=a)
+            if n == 20:
+                self.a = self.buy(data=d, size=5, exectype=bt.Order.Limit, price=c * 0.5)
+                self.b = self.sell(data=d, size=5, exectype=bt.Order.Limit, price=c * 1.5, oco=self.a)
+            if n == 22:
+                self.cancel(self.b)
+            if n == 25:
+                a = self.buy(data=d, size=5, exectype=bt.Order.Limit, price=c * 0.5,
+                             valid=today + _dt.timedelta(days=4))
+                self.sell(data=d, size=5, exectype=bt.Order.Limit, price=c * 1.5, oco=a)
+            if n == 32:
+                self.buy(data=d, size=3)
+                a = self.sell(data=d, size=5, exectype=bt.Order.Limit, price=c * 1.5)
+                self.buy(data=d, size=10 ** 7, exectype=bt.Order.Limit, price=c * 1.1, oco=a)
+            if n == 40:
+                a = self.buy(data=d, size=5, exectype=bt.Order.Limit, price=c * 1.1)
+                b = self.sell(data=d, size=5, exectype=bt.Order.Limit, price=c * 1.5, oco=a)
+                self.sell(data=d, size=5, exectype=bt.Order.Limit, price=c * 1.6, oco=b)
+            if n == 50:
+                self.buy(data=d, size=5, exectype=bt.Order.Limit, price=c * 0.5,
+                         valid=_dt.datetime.combine(today, _dt.time()) + _dt.timedelta(days=2))
+                self.buy(data=d, size=5, exectype=bt.Order.Limit, price=c * 0.5, valid=_dt.timedelta(days=3))
+                self.buy(data=d, size=5, exectype=bt.Order.Limit, price=c * 0.5, valid=today)
+
+    class TimerClock(Recorder):
+        """The corpus timer (``SESSION_START``, ``monthdays=[1]``, ``monthcarry=True``) on two
+        feeds and an indicator: ``len(self)`` and ``when`` inside ``notify_timer``."""
+
+        def __init__(self):
+            super().__init__()
+            self.sma = bt.ind.SMA(self.datas[0].close, period=15)
+            self.add_timer(when=bt.Timer.SESSION_START, monthdays=[1], monthcarry=True)
+            self.extra = {"rows": []}
+
+        def notify_timer(self, timer, when, *args, **kwargs):
+            d0 = self.datas[0]
+            self.extra["rows"].append((len(self), len(d0), type(when).__name__, str(when),
+                                       round(self.broker.getvalue(), 6)))
+            self.order_target_percent(d0, target=0.45)
+            self.order_target_percent(self.datas[1], target=0.45)
+
+    class LineDelay(Recorder):
+        """``line(-k)`` in ``__init__`` (corpus ``skewness_preference…``: ``Highest(close(-1))``)
+        and ``float(line(-k))`` inside ``next`` (a ``TypeError`` the corpus catches)."""
+
+        def __init__(self):
+            super().__init__()
+            c = self.datas[0].close
+            self.hh = bt.ind.Highest(c(-1), period=3)
+            self.mom = c - c(-3)
+            self.lag = bt.ind.SMA(c, period=2)(-2)
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            try:
+                run = repr(float(self.datas[0].close(-2)))
+            except TypeError:
+                run = "TypeError"
+            self.extra["rows"].append((len(self), repr(self.hh[0]), repr(self.mom[0]), repr(self.lag[0]), run))
+
+    class TargetValuePrice(Recorder):
+        """``order_target_value(price=)`` / ``order_target_percent(price=)``: the price sizes
+        the order and is its limit; a ``CommInfoBase`` subclass reading ``p.commission``."""
+
+        def __init__(self):
+            super().__init__()
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            self._n = getattr(self, "_n", 0) + 1
+            n, d = self._n, self.datas[0]
+            if n == 5:
+                self.order_target_value(d, target=30_000, exectype=bt.Order.Limit, price=d.close[0] * 0.99)
+            if n == 15:
+                self.order_target_percent(d, target=0.1, exectype=bt.Order.Limit, price=d.close[0] * 1.01)
+            if n == 25:
+                self.order_target_value(data=d, target=0.0, price=d.close[0])
+
+        def notify_order(self, order):
+            super().notify_order(order)
+            if order.status == order.Submitted:
+                self.extra["rows"].append((order.getordername(), order.created.size, repr(order.created.price)))
+
+    class ForeignReadForced(ForeignRead):
+        """``ForeignRead`` with ``_nextforce`` set on the class."""
+
+        _nextforce = True
+
+    class NextForce(Recorder):
+        """``_nextforce`` on an indicator class (parity 0.1.54, corpus
+        ``a_study_in_portfolio_diversification_using_vix_options``, three in the catalogue):
+        the runonce pre-pass is off for the whole run, so the forced indicator and an
+        un-forced one reading another foreign feed both read the bar's value; the strategy
+        trades on the forced one."""
+
+        def __init__(self):
+            super().__init__()
+            self.forced = ForeignReadForced(self.datas[0], other=self.datas[1])
+            self.plain = ForeignRead(self.datas[0], other=self.datas[2])
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            f, p = float(self.forced[0]), float(self.plain[0])
+            self.extra["rows"].append((self.datas[0].datetime.date(0).isoformat(), round(f, 6), round(p, 6)))
+            if len(self) % 10 == 0:
+                target = 0.9 if f > float(self.datas[1].close[-5]) else 0.3
+                self.order_target_percent(self.datas[0], target=target)
+
+    class GetValueFeeds(Recorder):
+        """``broker.get_value(<feeds>)`` after ``add_cash`` (parity 0.1.54, corpus
+        ``the_risk_and_return_characteristics_of_the_buy_write…`` settles its option P&L with
+        ``get_value(self.datas)``): what it returns with one feed, two, all, a feed listed
+        twice, an empty list, and what the plain ``getvalue`` / ``getcash`` read after it in
+        that bar and the next."""
+
+        def __init__(self):
+            super().__init__()
+            self.extra = {"rows": []}
+
+        def next(self):
+            super().next()
+            self.tw_step = getattr(self, "tw_step", 0) + 1  # ``next`` starts once S3 lists
+            n = self.tw_step
+            b, ds = self.broker, self.datas
+            if n == 2:
+                self.buy(data=ds[0], size=300)
+            calls = {5: [ds[0]], 7: ds[1:3], 9: ds, 11: [ds[0], ds[0]], 13: [], 15: list(ds[:2]),
+                     17: tuple(ds)}
+            if n in calls:
+                if n != 15:
+                    b.add_cash(123.25 * n)
+                r = b.get_value(calls[n])
+                self.extra["rows"].append((n, "ret", repr(r)))
+            if 4 <= n <= 18:
+                self.extra["rows"].append((n, repr(b.getvalue()), repr(b.getcash())))
+            if n == 9:
+                self.order_target_percent(ds[1], target=0.2)    # sized on the value just read
+
     return {
+        "levered_negative_close": LeveredNegativeClose,
+        "slippage_perc": SlippagePerc,
+        "slippage_no_open": SlippageNoOpen,
+        "slippage_out": SlippageOut,
+        "slippage_no_limit": SlippageNoLimit,
+        "slippage_no_match": SlippageNoMatch,
+        "slippage_strict": SlippageStrict,
+        "slippage_fixed": SlippageFixed,
+        "slippage_fixed_out": SlippageFixedOut,
+        "order_identity": OrderIdentity,
+        "indicator_owner": IndicatorOwner,
+        "self_bound_lines": SelfBoundLines,
         "short_fill_deficit": ShortFillDeficit,
         "short_fill_deficit_checked": ShortFillDeficitChecked,
         "strategy_minperiod": StrategyMinperiod,
@@ -1175,6 +2048,8 @@ def build(bt):
         "batch_funding": BatchFunding,
         "deficit_carry": DeficitCarry,
         "line_edges": LineEdges,
+        "line_get": LineGet,
+        "feed_equality": FeedEquality,
         "reverse_shortfall": ReverseShortfall,
         "cheat_on_close": CheatOnClose,
         "add_cash_timing": AddCashTiming,
@@ -1188,4 +2063,21 @@ def build(bt):
         "commissioned": Commissioned,
         "sma_cross": SmaCross,
         "rsi": Rsi,
+        "private_get_value": PrivateGetValue,
+        "sumn_divbyzero": SumNDivByZero,
+        "mean_pctchange": MeanPctChange,
+        "bracket_orders": BracketOrders,
+        "bracket_batch": BracketBatch,
+        "bracket_batch_unchecked": BracketBatchUnchecked,
+        "position_by_name": PositionByName,
+        "created_price": CreatedPrice,
+        "indicator_no_input": IndicatorNoInput,
+        "cheat_on_open": CheatOnOpen,
+        "cheat_on_open_engine": CheatOnOpenEngine,
+        "oco_groups": OcoGroups,
+        "timer_clock": TimerClock,
+        "line_delay": LineDelay,
+        "target_value_price": TargetValuePrice,
+        "nextforce": NextForce,
+        "get_value_feeds": GetValueFeeds,
     }

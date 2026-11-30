@@ -10,10 +10,13 @@ from . import (
     calendars,
     consolidators,
     corporate,
+    futures,
     indicators,
     intraday,
     metrics,
     options,
+    plots,
+    tearsheets,
     universe,
 )
 from .analyzer import Analyzer, TimeReturn
@@ -26,7 +29,7 @@ from .engine import Cerebro, Engine
 from .feeds import DataBase, PandasData, TimeFrame, feeds
 from .fingerprint import RunFingerprint
 from .indicator import Indicator
-from .lineops import If, LineIterator, LineRoot, LinesOperation
+from .lineops import DivByZero, If, LineIterator, LineRoot, LinesOperation
 from .lines import LineBuffer, Lines
 from .models import ModelSet
 from .order import BuyOrder, Order, SellOrder
@@ -52,7 +55,7 @@ from .typed import (
 
 ind = indicators  # backtrader's short alias
 
-__version__ = "0.0.2"
+__version__ = "0.0.3"
 
 __all__ = [
     "AlwaysOpen",
@@ -66,6 +69,7 @@ __all__ = [
     "CommInfoBase",
     "CommissionInfo",
     "DataBase",
+    "DivByZero",
     "Engine",
     "ExchangeCalendar",
     "ExchangeClock",
@@ -107,6 +111,7 @@ __all__ = [
     "corporate",
     "date2num",
     "feeds",
+    "futures",
     "ind",
     "indicators",
     "intraday",
@@ -114,5 +119,7 @@ __all__ = [
     "num2date",
     "num2dt",
     "options",
+    "plots",
+    "tearsheets",
     "universe",
 ]

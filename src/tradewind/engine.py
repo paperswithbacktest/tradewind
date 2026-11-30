@@ -12,6 +12,9 @@ the event bus delivers the notifications, the strategy steps, analyzers step.
 
 from __future__ import annotations
 
+import contextlib
+
+from . import indicator as _indicator
 from .broker import BackBroker
 from .clock import Phase, UnionClock
 from .dateutils import num2date
@@ -60,7 +63,7 @@ class Engine(ParamsBase):
         self._universe_provider = None
         self._universe_removal = "keep"
         self._universe_gate = False
-        if self.p.cheat_on_open:
+        if self.p.cheat_on_open and self.p.broker_coo:
             self._broker.set_coo(True)
         # Tradewind's own: the clock (None: UnionClock, the oracle default), the seed of the
         # global generators (None: left as they are), declared data revisions, fingerprint
@@ -138,6 +141,12 @@ class Engine(ParamsBase):
 
     def addwriter(self, *args, **kwargs):
         pass
+
+    def runstop(self):
+        """Stop the run after the current slice. Observed on the oracle (probe ``runstop``):
+        the rest of the slice runs, then no other bar; ``stop`` is called and orders still
+        waiting are never processed."""
+        self._tw_runstop = True
 
     def addcalendar(self, cal):
         pass
@@ -262,21 +271,29 @@ class Engine(ParamsBase):
         return self._universe_provider
 
     def run(self, **kwargs):
-        ctx = self._tw_open_run(kwargs)
-        if ctx is None:
-            return []
-        clock, market, strategies = ctx
-        broker, bus = self._broker, self._broker.bus
         try:
-            for s in clock:
-                self._slice(s, broker, market, bus, strategies)
+            ctx = self._tw_open_run(kwargs)
+            if ctx is None:
+                return []
+            clock, market, strategies = ctx
+            broker, bus = self._broker, self._broker.bus
+            self._tw_runstop = False
+            try:
+                for s in clock:
+                    self._slice(s, broker, market, bus, strategies)
+                    if self._tw_runstop:
+                        break
+            finally:
+                self._tw_release_bus()
+            # Observed on the oracle: notifications are delivered at the start of the next
+            # bar only, so what an order placed on the last bar produced is never notified,
+            # and nothing is delivered after the loop.
+            self._tw_stop_run(strategies)
+            return strategies
         finally:
-            self._tw_release_bus()
-        # Observed on the oracle: notifications are delivered at the start of the next
-        # bar only, so what an order placed on the last bar produced is never notified,
-        # and nothing is delivered after the loop.
-        self._tw_stop_run(strategies)
-        return strategies
+            # on an exception too: the strategies built so far are in runstrats
+            for built in self.runstrats:
+                _close_progress_bars(built)
 
     def _tw_open_run(self, kwargs, make_clock=None, quiet_allowed=True):
         """Everything a run does before its first slice: parameters, feeds, the clock, the
@@ -289,6 +306,8 @@ class Engine(ParamsBase):
         for k, v in kwargs.items():
             if k in self.p:
                 setattr(self.p, k, v)
+        if kwargs.get("cheat_on_open") and self.p.broker_coo:
+            self._broker.set_coo(True)
         if not self.datas:
             return None
         for data in self.datas:
@@ -329,6 +348,10 @@ class Engine(ParamsBase):
 
         recorder = FingerprintRecorder(self, seed)
         self._fingerprint = recorder
+        # Observed on the oracle (probe ``nextforce``): an observer class with ``_nextforce``
+        # true turns runonce off for the run, like such an indicator (indicator.py); an
+        # analyzer or a strategy with it changes nothing
+        self._tw_nextforce = any(getattr(o[0], "_nextforce", False) for o in self.observers)
         strategies = []
         for cls, args, skwargs in self.strats:
             strat = self._build_strategy(cls, args, skwargs)
@@ -439,11 +462,14 @@ class Engine(ParamsBase):
         self._tw_ungated = []
 
     def _tw_stop_run(self, strategies):
-        for strat in strategies:
-            strat.stop()
-            for an in strat.analyzers:
-                an.stop()
-        self._fingerprint.finish()
+        try:
+            for strat in strategies:
+                strat.stop()
+                for an in strat.analyzers:
+                    an.stop()
+            self._fingerprint.finish()
+        finally:
+            _close_progress_bars(strategies)
 
     def _slice(self, s, broker, market, bus, strategies):
         """One slice, in the sixteen phases of spec/05 § 3.
@@ -471,8 +497,24 @@ class Engine(ParamsBase):
         if trace is not None:
             trace.append(Phase.MARKET_DATA)
         market.step(s)
-        for strat in strategies:
-            strat._tw_tick(s.position)
+        # cheat on open (``cheat_on_open``, read on every slice: a strategy may set
+        # ``self.cerebro.p.cheat_on_open`` in its ``__init__``). Observed on the oracle
+        # (probes ``next_open*``): the feeds show the new bar, the strategy's clock and its
+        # indicators still the previous one, the broker the previous mark; the hook follows
+        # what the previous step was (``prenext_open`` / ``nextstart_open`` / ``next_open``).
+        # Its orders join this bar's batch when the broker cheats on open (``set_coo``, set
+        # by the engine when ``cheat_on_open`` is a parameter of the run), else the next one.
+        held = None
+        if self.p.cheat_on_open and strategies:
+            submitted = broker.submitted
+            before = len(submitted)
+            for strat in strategies:
+                strat._tw_step_open()
+            if not broker._coo and len(submitted) > before:
+                held = [submitted.pop() for _ in range(len(submitted) - before)][::-1]
+            else:
+                for i in range(before, len(submitted)):
+                    submitted[i]._tw_placed_now = True
         # 3 to 8: the broker
         if trace is not None:
             trace.append(Phase.CORPORATE_ACTIONS)
@@ -483,6 +525,8 @@ class Engine(ParamsBase):
         if trace is not None:
             trace.append(Phase.ACCEPTANCE)
         broker.acceptance(s)
+        if held:
+            broker.submitted.extend(held)
         if trace is not None:
             trace.append(Phase.FILLS)
         broker.fills(s)
@@ -506,6 +550,7 @@ class Engine(ParamsBase):
             trace.append(Phase.TIMERS_START)
         date = None
         exchange = self._exchange_clock
+        mark = len(bus._queue)
         for strat in strategies:
             if strat._tw_timers:
                 if exchange is not None:
@@ -514,11 +559,26 @@ class Engine(ParamsBase):
                 if date is None:
                     date = num2date(s.dtnum).date()
                 strat._tw_check_timers(date, Timer.SESSION_START)
+        # the strategy's clock moves to the new slice here: observed on the oracle (probe
+        # ``timer_corpus``), ``len(self)`` inside a session-start ``notify_timer`` (and in a
+        # cheat-on-open hook) still counts the previous slices, inside ``notify_order`` and
+        # ``next`` the new one
+        for strat in strategies:
+            strat._tw_tick(s.position)
+        # what the session-start timers' orders raised (Submitted, ...) is delivered with the
+        # next slice's notifications, as for the orders of ``next`` (observed on the oracle,
+        # probe ``timer_clock``)
+        timer_events = None
+        if len(bus._queue) > mark:
+            timer_events = bus._queue[mark:]
+            del bus._queue[mark:]
         # 12 delivery: order events, then trade events, ... (kind, seq)
         if trace is not None:
             trace.append(Phase.DELIVERY)
         if len(bus):
             bus.deliver()
+        if timer_events:
+            bus._queue[:0] = timer_events
         # 13 strategy
         if trace is not None:
             trace.append(Phase.STRATEGY)
@@ -610,6 +670,7 @@ class Engine(ParamsBase):
             if original is not None:
                 original(obj)
             env._building = obj
+            _indicator._BUILDING.append(obj)
 
         # MetaParams calls cls._tw_before_init(obj) before __init__; install the binding
         # on a throwaway subclass so the user's class is untouched.
@@ -623,6 +684,7 @@ class Engine(ParamsBase):
                 strat = bound(*args, **skwargs)
         finally:
             env._building = None
+            _indicator._BUILDING.clear()
             reset_construction()
         strat.__class__ = cls
         env._building = None
@@ -645,6 +707,38 @@ class Engine(ParamsBase):
         an = bound(*args, **kwargs)
         an.__class__ = ancls
         return an
+
+
+def _is_progress_bar(value) -> bool:
+    """Whether ``value`` is a tqdm progress bar, without importing tqdm (not a dependency)."""
+    return any(getattr(c, "__module__", "").partition(".")[0] == "tqdm" for c in type(value).__mro__)
+
+
+def _close_progress_bars(strategies) -> None:
+    """Close the progress bars a run's strategies hold in their attributes (and a typed
+    strategy's, ``host.typed``) once the run ends, normally or on an exception.
+
+    A bar left open is closed by its own ``__del__``, which formats the bar with
+    ``datetime.now()``. A strategy sits in reference cycles (its engine, its lines and
+    indicators), so it is freed by the collector, and the last collection of an
+    interpreter's shutdown runs after the datetime C module is torn down: on CPython 3.13
+    that ``__del__`` crashes the process (exit 139) after the script has finished, whichever
+    engine ran (pwb-toolbox's ``BaseStrategy`` opens a bar in ``__init__`` and never closes
+    it). A closed bar's ``__del__`` does nothing. Closing prints the bar's last state, as
+    the end of a ``with tqdm(...)`` block would; no value of the run depends on it.
+    """
+    for strat in strategies:
+        holders = [strat]
+        typed = (getattr(strat, "__dict__", None) or {}).get("typed")
+        if typed is not None:
+            holders.append(typed)
+        for obj in holders:
+            for value in list((getattr(obj, "__dict__", None) or {}).values()):
+                if _is_progress_bar(value):
+                    # a failing close (its stream already closed) must not replace the
+                    # run's result or the exception being raised
+                    with contextlib.suppress(Exception):
+                        value.close()
 
 
 def _check_normalization(mode) -> None:

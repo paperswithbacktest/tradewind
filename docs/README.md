@@ -15,7 +15,7 @@ import tradewind as tw          # or, in an existing project: import tradewind a
 
 ## Status
 
-Version 0.0.2, November 2026. The compatible surface is complete for the strategies it was
+Version 0.0.3, 30 November 2026, the default engine of pwb-toolbox 0.1.56. The compatible surface is complete for the strategies it was
 built against (a corpus of about 4 200 published strategies) and is checked against
 backtrader's own results, bar by bar:
 
@@ -34,12 +34,24 @@ backtrader's own results, bar by bar:
 | Several currencies: cash per currency, conversion from FX feeds, value in the account currency | done, opt-in |
 | Point-in-time universes (members entering and leaving), splits, dividends, delistings and ticker changes from symbol tables, raw or adjusted prices | done, opt-in ([Universes and corporate actions](universe-and-corporate-actions.md)) |
 | Futures | interfaces in place, implementations planned |
-| Live trading on Interactive Brokers (paper first): `tradewind.live`, `pip install 'tradewind[ibkr]'` | preview, see [`spec/07-live-ibkr.md`](../spec/07-live-ibkr.md) and `examples/live_ibkr_paper.py` |
-| backtrader's resampling and replay, plotting, `optstrategy` | not available yet |
+| Live trading on Interactive Brokers (paper first): `tradewind.live`, `pip install 'tradewind[ibkr]'` | preview ([Live trading](live-trading.md)) |
+| Daily paper run of a meta-portfolio: signals after the close, a capped and rounded book, proposed orders, live against backtest: `python -m tradewind.live.daily` | preview, paper accounts only ([the daily paper run](live-paper.md)) |
+| Live trading on Kraken, crypto spot (USD or EUR pairs), one strategy or a daily meta-portfolio: `KrakenAdapter`, `--broker kraken` | preview, validation mode by default ([live trading on Kraken](live-kraken.md), [the daily run on Kraken](live-kraken-daily.md)) |
+| Plots (equity against a benchmark, drawdown, monthly returns, exposure and turnover) and a bridge to pyfolio and alphalens tear sheets | done, opt-in: `tradewind[plot]`, `tradewind[tearsheets]` ([Plots and tear sheets](plots.md)) |
+| backtrader's resampling and replay, its own `cerebro.plot()`, `optstrategy` | not available yet |
 
 Speed: the engine itself costs 0.2 to 1 µs per security and bar on a 2 000-security
 universe (`tools/bench_engine.py`); on the corpus the median strategy runs about 2.3 times
 faster than on backtrader, data loading included. See [Performance](performance.md).
+
+## What a run looks like
+
+![Sector momentum on real data: portfolio value against SPY, drawdown, exposure and turnover, monthly returns](images/momentum_sectors.png)
+
+--8<-- "pwb/momentum_sectors_metrics.md"
+
+`strategy.analyzers.performance.plot()` draws it ([Plots and tear sheets](plots.md)); the
+code is on [Examples on real data](real-data-examples.md).
 
 ## Contents
 
@@ -68,8 +80,27 @@ faster than on backtrader, data loading included. See [Performance](performance.
 15. [Universes and corporate actions](universe-and-corporate-actions.md): point-in-time
     membership, splits, dividends, delistings, ticker changes, raw or adjusted prices.
 
-The [examples](examples/) run as they are, on synthetic data: `cd docs/examples && python
-01_sma_crossover.py`.
+16. [Calendars and clock](calendars-and-clock.md): exchange calendars, a clock in exchange
+    hours, timers in the exchange's time.
+17. [Live trading (IB)](live-trading.md): the same strategy on an Interactive Brokers paper
+    account, journal and replay, guards.
+    [The daily paper run](live-paper.md): several strategies in one paper account, orders
+    proposed every evening, the account tracked against its backtest.
+    [Live trading on Kraken](live-kraken.md) and [the daily run on Kraken](live-kraken-daily.md):
+    crypto spot, the same engine and runner, orders validated by Kraken until armed.
+18. [Reproducibility](reproducibility.md): the run fingerprint, what it guarantees and what
+    it does not.
+19. [Tradewind vs Lean](tradewind-vs-lean.md): where Tradewind is at level, ahead and
+    behind, dated.
+20. [Plots and tear sheets](plots.md): equity, drawdown, monthly returns, exposure;
+    pyfolio and alphalens tear sheets.
+21. [Examples on real data](real-data-examples.md): three ETF strategies on Papers With
+    Backtest data, with their figures.
+22. [API reference](reference/index.md): generated from the docstrings.
 
-The design documents behind the engine are in [`spec/`](../spec/): scope, the behaviours
+The [runnable examples](examples.md) run as they are, on synthetic data: `cd docs/examples &&
+python 01_sma_crossover.py`. [Examples from the catalogue](catalogue-examples.md) points to
+strategies from research papers, implemented and backtested on real data.
+
+The design documents behind the engine are in [`spec/`](https://github.com/paperswithbacktest/tradewind/tree/main/spec): scope, the behaviours
 kept from backtrader and those to be corrected, the oracle, and the interfaces.
