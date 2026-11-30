@@ -73,6 +73,8 @@ def main():
 
     os.environ.setdefault("TQDM_DISABLE", "1")
     os.environ["PWB_BACKTEST_ENGINE"] = args.engine
+    # pwb-toolbox >= 0.1.56 reads PWB_ENGINE first (Tradewind by default).
+    os.environ["PWB_ENGINE"] = args.engine
     papers = os.getcwd()
     sys.path.insert(0, papers)
     engine_mod = alias_backtrader_to_tradewind() if args.engine == "tradewind" else None

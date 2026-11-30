@@ -7,7 +7,7 @@ one uploads by hand, and nothing is tagged without Édouard's go.
 
 ## Checklist for 0.0.3
 
-State on 29 Nov 2026 (`main` = 59e5b4b, #58). Tick in the release pull request.
+State on 29 Nov 2026, late (`main` = 912fcd2, #60 merged). Tick in the release pull request.
 
 **Before the release pull request**
 
