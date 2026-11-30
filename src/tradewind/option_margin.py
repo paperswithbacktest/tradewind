@@ -194,7 +194,7 @@ class OptionMargin(CompatCashBuyingPower):
     buy back the naked short options pro rata; ``"record"``: record the call only).
     """
 
-    __slots__ = ("rate", "floor", "on_margin_call")
+    __slots__ = ("floor", "on_margin_call", "rate")
 
     def __init__(self, rates: tuple[float, float] = EQUITY, checksubmit: bool = True,
                  on_margin_call: str = LIQUIDATE):

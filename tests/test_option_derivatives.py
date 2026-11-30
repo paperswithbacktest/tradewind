@@ -328,7 +328,12 @@ def test_roll_pays_the_spread_of_each_contract_and_year(how):
 # -- spreads, covers and the daily margin call (spec/14 § 2.2-2.3) -------------------------------------
 
 
-from tradewind.option_margin import OptionMarginCall, account_requirement, option_spread, spread_requirement  # noqa: E402
+from tradewind.option_margin import (
+    OptionMarginCall,
+    account_requirement,
+    option_spread,
+    spread_requirement,
+)
 
 
 def test_spread_requirement_formula():
@@ -434,7 +439,7 @@ def test_daily_margin_call_buys_back_naked_puts(policy):
     und = _underlying([100.0, 100.0, 80.0, 80.0, 80.0, 80.0])
     put = OptionContract("X", dt.date(2019, 1, 31), 95.0, PUT)
     prices = [[2.0, 2.0, 15.5, 15.5, 15.5, 15.5]]
-    engine, s, u = _run_stock(und, [put], prices, {0: [(put.symbol, -10)]}, cash=20_000.0,
+    engine, _s, u = _run_stock(und, [put], prices, {0: [(put.symbol, -10)]}, cash=20_000.0,
                               margin=OptionMargin(on_margin_call=policy))
     book = engine.broker.option_margin
     feed = u.feeds[put.symbol]
