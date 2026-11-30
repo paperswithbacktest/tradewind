@@ -73,7 +73,7 @@ LIQUID_CYCLES: dict[str, str] = {
     "LE": "GJMQVZ", "HE": "GJKMNQVZ", "GF": "FHJKQUVX", "DC": ALL_MONTHS,
     # CME equity indices, Treasuries, currencies: the quarterly cycle
     "ES": "HMUZ", "MES": "HMUZ", "NQ": "HMUZ", "MNQ": "HMUZ", "YM": "HMUZ", "MYM": "HMUZ",
-    "RTY": "HMUZ", "M2K": "HMUZ", "EMD": "HMUZ", "NKD": "HMUZ",
+    "RTY": "HMUZ", "M2K": "HMUZ", "EMD": "HMUZ", "NKD": "HMUZ", "NIY": "HMUZ",
     "ZT": "HMUZ", "ZF": "HMUZ", "ZN": "HMUZ", "TN": "HMUZ", "ZB": "HMUZ", "UB": "HMUZ",
     "6A": "HMUZ", "6B": "HMUZ", "6C": "HMUZ", "6E": "HMUZ", "6J": "HMUZ", "6S": "HMUZ",
     "6N": "HMUZ", "6M": "HMUZ", "SR3": "HMUZ",
