@@ -7,3 +7,5 @@ Guides: [Intraday data](../intraday.md), [Options](../options.md).
 ::: tradewind.consolidators
 
 ::: tradewind.options
+
+::: tradewind.option_margin
