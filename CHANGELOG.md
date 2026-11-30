@@ -8,8 +8,10 @@ compatible API, and every such break is listed here and in `docs/migrating-from-
 Everything merged on `main` since 0.0.2 (pull requests #10 to #60). With the default models
 (`ModelSet.oracle()`), runs stay those of the reference engine: the corpus oracle's CI subset
 is identical (40/40), and every divergence the parity campaign on pwb-toolbox 0.1.54 has found
-is explained (`parity_0154_divergences.md`): on [N -- read on the data host before merging] of the 4 954 catalogue strategies
-measured when this release was cut (campaign still running, Édouard's decision of 29 Nov not
+is explained (`parity_0154_divergences.md`): on 4 680 of the 4 954 catalogue strategies
+measured when this release was cut (read on the data host on 30 Nov at 07:00 UTC: 411
+bit-identical, 4 135 within tolerance, 98 failing on both engines, 11 on backtrader only;
+campaign still running, Édouard's decision of 29 Nov not
 to wait for it), 22 divergences and 3 errors, of which 11 were Tradewind defects, all fixed
 (#48, #49, #55); the others are unseeded strategies, a solver under a time limit, decisions
 taken on a one- or two-ulp difference of the marked value, and two harness time-outs.
