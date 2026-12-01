@@ -28,6 +28,10 @@ jobs:
           echo "pyproject.toml: $version, tag: $GITHUB_REF_NAME"
           case "$version" in *dev*|*rc*|*a*|*b*) echo "a pre-release version cannot be tagged for PyPI" && exit 1 ;; esac
           test "v$version" = "$GITHUB_REF_NAME" || { echo "the tag must be v$version" && exit 1; }
+      - name: the CHANGELOG has a dated section for the version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qE "^## $version \([0-9]" CHANGELOG.md || { echo "CHANGELOG.md needs a section '## $version (date)'" && exit 1; }
       - name: clean-room guard (no backtrader in the engine)
         run: |
           ! grep -rnE "^\s*(import backtrader|from backtrader(\.[a-z_.]+)? import)" src/ || (echo "backtrader must never be imported by the engine" && exit 1)

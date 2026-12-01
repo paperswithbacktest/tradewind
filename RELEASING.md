@@ -5,6 +5,34 @@ clean-room guard, ruff, pytest, build, `twine check`, the wheel in an empty venv
 oracle probes and the similarity gate, then publishes to PyPI through trusted publishing. No
 one uploads by hand, and nothing is tagged without Édouard's go.
 
+## Version policy
+
+Tradewind follows [SemVer](https://semver.org/) with the same rules as paperswithbacktest
+(`pwb-toolbox/RELEASING.md`), so that one sentence covers the whole ecosystem:
+
+| Change | Number |
+|---|---|
+| A break: a public name, a parameter or a default removed or changed incompatibly; a NAV that changes for a strategy that asked for nothing (the parity campaign shows it) | **major** |
+| A new feature, a new opt-in model, or a **deprecation** (the old path still works and warns) | **minor** |
+| A fix with no API change (same signature, same default; the result changes only where it was wrong) | **patch** |
+
+- **0.1.0 is the release that makes Tradewind the catalogue's default engine in fact**: the
+  first release after the site's worker runs the monthly catalogue on Tradewind
+  (paperswithbacktest 0.2.0 / pwb-toolbox 0.1.56 made it the library's default; the worker
+  switches after the monthly run that ends around 5 Dec 2026). From 0.1.0 on, the table above
+  applies as written.
+- Before 1.0, a break is only allowed in a minor release, after a deprecation shipped in an
+  earlier minor release and announced in `CHANGELOG.md` with the version it will land in; the
+  section of the breaking release opens with **Breaking**. From 1.0, a break is a major release.
+- **CHANGELOG mandatory**: every pull request that changes behaviour or API adds a line under
+  `## Unreleased` (**Breaking**, **New**, **Deprecated**, **Fixed**); the release pull request
+  dates it as `## X.Y.Z (D Mon YYYY)`. `release.yml` refuses a tag whose version has no dated
+  section.
+- The catalogue pins the exact Tradewind version in `papers/runtime.lock`; a strategy that
+  needs an engine behaviour declares `# requires: tradewind>=X.Y.Z` in its first line, and
+  papers' CI refuses it while the lock is older. Bumping the lock is a papers pull request
+  after the release is on PyPI.
+
 ## Checklist for 0.0.3
 
 State on 29 Nov 2026, late (`main` = 912fcd2, #60 merged). Tick in the release pull request.
