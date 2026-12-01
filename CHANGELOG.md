@@ -1,7 +1,15 @@
 # Changelog
 
-Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
-compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
+Tradewind follows semantic versioning (see "Version policy" in `RELEASING.md`): major = break,
+minor = new feature or deprecation, patch = fix without API change. Before 1.0 a break only lands
+in a minor release, after a deprecation announced here, and is listed here and in
+`docs/migrating-from-backtrader.md`. 0.1.0 is the first release once the catalogue runs on
+Tradewind by default.
+
+## Unreleased
+
+- `RELEASING.md`: version policy shared with paperswithbacktest; `release.yml` checks that the
+  tagged version has a dated section in this file.
 
 ## 0.0.4 (30 Nov 2026)
 
