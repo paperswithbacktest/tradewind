@@ -69,7 +69,10 @@ class MarketState:
                 f.lines[k].array = flat[off:off + ln]
         for f in self.feeds:
             f._dtnum = f.lines.datetime.array
-            f._arrays = {alias: f.lines[k].array for k, alias in enumerate(FIELDS) if k}
+            # the standard lines are now views on ``flat``; a line the feed class
+            # declares beyond them (``lines = ("pe",)``) keeps its own array
+            f._arrays = {alias: f.lines[k].array
+                         for k, alias in enumerate(f.lines.getlinealiases()) if k}
         self.length = np.array([len(f) for f in self.feeds], dtype=np.int64)
         self.has_bar = np.zeros(n, dtype=bool) if has_bar is None else has_bar
         # the distinct cursors of each feed's lines: one per feed when its lines share it

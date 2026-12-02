@@ -21,6 +21,29 @@ from .params import ParamsBase
 
 LINE_ALIASES = ("datetime", "open", "high", "low", "close", "volume", "openinterest")
 
+#: Feeds take the lines a subclass declares, as in backtrader:
+#: ``class F(PandasData): lines = ("pe",); params = (("pe", -1),)``. Read by
+#: callers (pwb's ``NominalPandasData``) to tell a Tradewind that has them.
+EXTRA_LINES = True
+
+
+def declared_lines(cls) -> tuple:
+    """The lines a feed class declares beyond ``LINE_ALIASES``, bases first.
+
+    ``lines`` is a tuple of names on the class, merged along the MRO the way
+    backtrader merges it; a name already among the standard lines, or declared
+    by a base, is not repeated.
+    """
+    names: list = []
+    for klass in reversed(cls.__mro__):
+        decl = klass.__dict__.get("lines")
+        if not isinstance(decl, (tuple, list)):
+            continue
+        for name in decl:
+            if name not in LINE_ALIASES and name not in names:
+                names.append(name)
+    return tuple(names)
+
 
 class TimeFrame:
     Ticks, MicroSeconds, Seconds, Minutes, Days, Weeks, Months, Years, NoTimeFrame = range(1, 10)
@@ -74,13 +97,17 @@ class DataBase(ParamsBase):
         arrays = {k: v[lo:hi] for k, v in arrays.items()}
         self._dtnum = dtnum
         self._arrays = arrays
-        # the seven lines move together: one cursor for all (phase 2 moves it once)
+        # the lines move together: one cursor for all (phase 2 moves it once)
         self._cursor = cursor = Cursor()
+        aliases = self.getlinealiases()
         buffers = [DatetimeLine(dtnum, "datetime", owner=self, cursor=cursor)]
-        for alias in LINE_ALIASES[1:]:
-            buffers.append(LineBuffer(arrays[alias], alias, owner=self, cursor=cursor))
-        self.lines = Lines(LINE_ALIASES, buffers)
-        for alias, buf in zip(LINE_ALIASES, buffers):
+        for alias in aliases[1:]:
+            values = arrays.get(alias)
+            if values is None:  # a declared line the loader did not fill
+                values = arrays[alias] = np.full(len(dtnum), np.nan)
+            buffers.append(LineBuffer(values, alias, owner=self, cursor=cursor))
+        self.lines = Lines(aliases, buffers)
+        for alias, buf in zip(aliases, buffers):
             setattr(self, alias, buf)
         self.l = self.lines
         self._started = True
@@ -118,7 +145,8 @@ class DataBase(ParamsBase):
         return len(self._dtnum) if self._started else 0
 
     def getlinealiases(self):
-        return LINE_ALIASES
+        extra = declared_lines(type(self))
+        return LINE_ALIASES + extra if extra else LINE_ALIASES
 
     def num2date(self, num=None):
         from .dateutils import num2date
@@ -242,7 +270,8 @@ class PandasData(DataBase):
     def _column(self, frame: pd.DataFrame, alias: str, names: dict | None = None):
         """The column of ``alias`` as float64, or None. ``names`` caches the frame's
         column lookups across the aliases of one load."""
-        spec = getattr(self.p, alias)
+        # A declared line without a parameter of its own is found by its name.
+        spec = getattr(self.p, alias, -1)
         if spec is None:
             return None
         if isinstance(spec, int) and not isinstance(spec, bool):
@@ -283,7 +312,7 @@ class PandasData(DataBase):
         n = len(dtnum)
         arrays = {}
         names: dict = {}
-        for alias in LINE_ALIASES[1:]:
+        for alias in self.getlinealiases()[1:]:
             col = self._column(frame, alias, names)
             arrays[alias] = np.full(n, np.nan) if col is None else np.ascontiguousarray(col)
         if np.isnan(arrays["close"]).all() and self.p.close is not None:
@@ -294,3 +323,5 @@ class PandasData(DataBase):
 class feeds:
     PandasData = PandasData
     DataBase = DataBase
+    # ``tradewind.feeds`` is this namespace (the package re-exports it over the module)
+    EXTRA_LINES = EXTRA_LINES

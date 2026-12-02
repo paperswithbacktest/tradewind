@@ -3,6 +3,17 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## Unreleased
+
+### New (opt-in)
+
+- Feeds take the lines a subclass declares, as in backtrader: `class F(PandasData): lines =
+  ("nominal",); params = (("nominal", "nominal_close"),)` gives `data.nominal` (#67). A line
+  without a parameter reads the column of its own name; a missing column is NaN. The broker
+  still fills on OHLC only, so a run without declared lines is unchanged.
+  `tradewind.feeds.EXTRA_LINES` tells a Tradewind that has it (read by pwb's
+  `NominalPandasData`, paperswithbacktest/pwb-toolbox).
+
 ## 0.0.4 (30 Nov 2026)
 
 Three pull requests merged on `main` since 0.0.3 (#62 to #64). The defaults are unchanged: with
