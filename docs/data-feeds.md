@@ -31,6 +31,24 @@ tw.feeds.PandasData(dataname=frame, open="Open", high="High", low="Low", close="
 Rows out of order are sorted by time. A time-zone-aware index is converted to UTC.
 A `close` column is required.
 
+### More lines than OHLCV
+
+A subclass declares more lines the way backtrader does, and maps each one with a parameter
+of the same name (without one, the line reads the column of its own name):
+
+```python
+class WithNominal(tw.feeds.PandasData):
+    lines = ("nominal",)                      # data.nominal, data.lines.nominal
+    params = (("nominal", "nominal_close"),)  # read from the column "nominal_close"
+
+engine.adddata(WithNominal(dataname=frame), name="AAPL")
+# in the strategy: self.data.nominal[0], self.data.nominal[-1]
+```
+
+A declared line moves with the bar like `close`, is NaN when its column is missing, and is
+read by indicators like any line. The broker fills on `open`/`close` only: an extra line
+never changes a run. `tradewind.feeds.EXTRA_LINES` is true on a Tradewind that has this.
+
 Time is stored on each bar as a float number of days (the proleptic Gregorian ordinal plus
 the fraction of the day). `tw.num2date(x)` and `tw.date2num(dt)` convert both ways; the
 encoding is the one backtrader and matplotlib use, so saved dates round-trip.
