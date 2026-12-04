@@ -308,6 +308,7 @@ ATR and 4 801 RSI values, zero mismatches afterwards):
 | A window average is the window summed by Python's compensated `sum` (Neumaier, Python ≥ 3.12), divided by the period; exact on a constant series | kept | `_window_sum`, vectorised across windows; a cumulative-sum difference is *not* equivalent |
 | An exponential or Wilder smoothing step is `prev * (1 - a) + x * a` | kept | `prev + a * (x - prev)` rounds differently on half the bars |
 | `RSI = 100 - 100 / (1 + au / ad)` | kept | `100 * au / (au + ad)` rounds differently |
+| An exponential or Wilder smoothing (`EMA`, `MACD`, `RSI`, `ATR`) starts on the input's first bar with a value: NaN before it, then the indicator of the series that starts there (seed: the simple average of its first `period` values) | kept for an indicator input (the oracle's bit for bit on `EMA(SMA)` and `RSI(SMA)`), corrected for a feed that starts late (the oracle carries the leading NaN to the end of the run) | only NaN is a missing value; a NaN after the first value is carried as before; a series whose first bar has a value is unchanged bit for bit |
 
 ## Decisions requested
 

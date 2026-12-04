@@ -509,8 +509,37 @@ def _rolling_extreme(x: np.ndarray, period: int, fn) -> np.ndarray:
     return out
 
 
+def _first_value(*arrays: np.ndarray) -> int:
+    """The first bar on which none of ``arrays`` is NaN; their length if there is none.
+
+    The start of a series for the recursive smoothings (``_ema``, the RSI, the ATR). A
+    feed listed after the start of the panel carries NaN until its first real bar (the
+    panel no longer back-fills it), and so does an indicator before its minimum period:
+    a smoothing seeded on that NaN would carry it to the end of the run. Only NaN marks
+    a bar without a value; an infinite value is a value.
+    """
+    missing = np.isnan(arrays[0])
+    for a in arrays[1:]:
+        missing = missing | np.isnan(a)
+    present = np.flatnonzero(~missing)
+    return int(present[0]) if len(present) else len(missing)
+
+
 def _ema(x: np.ndarray, period: int, alpha: float | None = None) -> np.ndarray:
-    """Exponential average seeded with the simple average of the first ``period`` bars."""
+    """Exponential average seeded with the simple average of the first ``period`` bars.
+
+    The first bars are those from the first value of ``x`` on: NaN in front of it (a
+    series that starts late, an indicator input before its minimum period) is skipped,
+    and the result is NaN there followed by the average of the series that starts at
+    that bar -- valid after ``period`` values, never reading a later bar. A series whose
+    first bar has a value takes the path below unchanged, bit for bit. A NaN after the
+    first value is carried from then on, as before.
+    """
+    start = _first_value(x)
+    if start:
+        out = np.full(len(x), np.nan)
+        out[start:] = _ema(x[start:], period, alpha)
+        return out
     out = np.full(len(x), np.nan)
     if len(x) < period:
         return out

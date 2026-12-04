@@ -8,6 +8,7 @@ from ..indicator import (
     Indicator,
     _as_array,
     _ema,
+    _first_value,
     _mean,
     _rolling_extreme,
     _rolling_mean,
@@ -141,6 +142,14 @@ class AverageTrueRange(Indicator):
     def once(self, start, end):
         d = self.data
         h, lo, c = d.lines.high.array, d.lines.low.array, d.lines.close.array
+        # from the first bar with a high, a low and a close: before it, NaN (a feed that
+        # starts late), and from it the ATR of the series that starts there (see ``_ema``)
+        first = _first_value(h, lo, c)
+        out = np.full(len(c), np.nan)
+        out[first:] = self._atr(h[first:], lo[first:], c[first:])
+        self.lines.atr.array[:] = out
+
+    def _atr(self, h, lo, c):
         tr = np.full(len(c), np.nan)
         prev = c[:-1]
         tr[1:] = _true_range(h[1:], lo[1:], prev)
@@ -152,7 +161,7 @@ class AverageTrueRange(Indicator):
             keep = 1.0 - a  # the ``prev * (1 - a) + x * a`` form, as in ``_ema``
             for i in range(p + 1, len(c)):
                 out[i] = out[i - 1] * keep + tr[i] * a
-        self.lines.atr.array[:] = out
+        return out
 
 
 ATR = AverageTrueRange
@@ -170,6 +179,15 @@ class RelativeStrengthIndex(Indicator):
 
     def once(self, start, end):
         x = _as_array(self.data)
+        # from the first value of the input: before it NaN, from it the RSI of the series
+        # that starts there (see ``_ema``). Without this a NaN step counted as no move, and
+        # a late series read 100 on its empty bars, then an RSI seeded on them.
+        first = _first_value(x)
+        out = np.full(len(x), np.nan)
+        out[first:] = self._rsi(x[first:])
+        self.lines.rsi.array[:] = out
+
+    def _rsi(self, x):
         p = self.p.period
         n = len(x)
         out = np.full(n, np.nan)
@@ -194,7 +212,7 @@ class RelativeStrengthIndex(Indicator):
             else:
                 rsi = np.where(ad == 0, 100.0, rsi)
             out[1:] = rsi
-        self.lines.rsi.array[:] = out
+        return out
 
 
 RSI = RelativeStrengthIndex
