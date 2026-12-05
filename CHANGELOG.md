@@ -3,7 +3,17 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
-## Unreleased
+## 0.0.5 (Dec 2026)
+
+Three pull requests merged on `main` since 0.0.4 (#67, #68, #69). A run whose feeds all start with a
+value, and that declares no extra feed line, is unchanged bit for bit.
+
+### Added
+
+- Live paper trading reads 10-year sovereign yields for Germany, Canada, Japan and the United
+  Kingdom from public central-bank and finance-ministry series (no key), spliced to the catalogue's
+  last point; Switzerland and Australia stay `no_source`. When IB refuses VIX levels, the public
+  VIXCLS series then the CBOE file are tried (#69).
 
 ### Fixed
 
@@ -15,7 +25,7 @@ compatible API, and every such break is listed here and in `docs/migrating-from-
   `period` values, computed from past bars only. A series whose first bar has a value is
   unchanged bit for bit. Also fixes an `EMA` or `RSI` of another indicator (NaN before its
   minimum period): the EMA was NaN for the whole run, the RSI seeded on zeros; both are now
-  the oracle's bit for bit. A NaN after the first value is carried as before.
+  the oracle's bit for bit. A NaN after the first value is carried as before (#68).
 
 ### New (opt-in)
 
