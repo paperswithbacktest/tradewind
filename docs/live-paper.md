@@ -67,6 +67,8 @@ stale_symbol_policy: hold  # a symbol still stale after the fresh-price top-up: 
 stale_symbol_max_weight: 0.2   # a sleeve with more of its gross on stale symbols is in error
 sleeve_error_policy: skip  # a sleeve in error: set aside for the day, the others proposed; block
 sleeve_error_max_weight: 0.5   # skip: more of the summed weights in error and nothing is proposed
+worker_timeout_minutes: 45     # one sleeve's worker is stopped after this: the sleeve is in error
+session_deadline_minutes: 180  # the sleeves not run by then are in error without running (0: none)
 out_of_universe_policy: no_new # a name held outside a point-in-time universe: never bought live; follow
 universe_max_age_days: 35  # alert universe_age when the point-in-time universe ends longer ago than this
 fresh_prices: ibkr,alphavantage    # IB first, AlphaVantage for the rest ("Fresh prices")
@@ -367,6 +369,19 @@ held at the day before): what its lines earn or lose that day shows in the gap, 
 *residual*. The report's sleeve table says `skipped (holdings kept): CAUSE`, the summary ends
 with `N sleeve(s) skipped (X% of the weights)`, and `state.json` marks the sleeve
 (`skipped`) with the book it was given.
+
+**Stopped runs.** A sleeve's worker that has not written its book after
+`worker_timeout_minutes` (45 by default, `--worker-timeout`) is stopped and the sleeve is in
+error (alert `worker_timeout`). After `session_deadline_minutes` (180, `--session-deadline`;
+0 for none) from the start of the strategies' runs, the sleeves not yet run are in error
+without running, and a worker still running is stopped then (alert `session_deadline`). Both
+are set aside as above, so the guard applies and the report is written either way. Each worker
+writes its output to `logs/workers/SESSION[-fresh]/SLUG.log` in the run's directory, unbuffered,
+and dumps the stack of every thread there a minute before it is stopped: a worker that hangs on
+a lock, a socket or a loop says where. A SIGTERM to the session (launchd, a watchdog) stops the
+worker in progress, marks the sleeves without a book interrupted, marks the session `failed`
+(not `running`) and writes the report, alert `terminated`, exit code 5; an order send already
+started stays `sending`, to be checked at the broker by hand.
 
 ## Fresh prices
 

@@ -2,7 +2,7 @@
 
     python -m tradewind.live.daily.pwb_worker STRATEGY.py OUT.json --since D [--until D]
         [--last-n N] [--papers DIR] [--slug SLUG] [--fresh-prices CACHE [--session D]
-        [--fresh-config JSON]]
+        [--fresh-config JSON]] [--faulthandler-after SECONDS]
 
 In the environment that has pwb-toolbox: the strategy runs through the papers harness
 (``backtester.py`` of ``--papers``), on Tradewind -- pwb-toolbox is bound to it with
@@ -24,12 +24,18 @@ on its rows as they are and the books are written with the list.
 ``universe_last`` is the last date of the point-in-time universe the strategy loaded
 (``Stocks-Daily-LiquidUniverse``, through pwb-toolbox's ``load_pit_universe``), None for a
 strategy that loaded none: read off the table already in memory, no second load.
+
+``--faulthandler-after SECONDS`` dumps the Python stacks of every thread to stderr after that
+long (``faulthandler.dump_traceback_later``), once: the provider sets it a minute before it
+stops the worker, so a worker that hangs (a lock, a socket, a loop) leaves where it was in
+its log.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import faulthandler
 import io
 import json
 import os
@@ -97,6 +103,16 @@ def fresh_options(text: str | None) -> dict:
             "public": bool(conf.get("public", True))}
 
 
+def arm_faulthandler(seconds: float | None) -> bool:
+    """Dump the stacks to stderr on a fatal signal, and once after ``seconds`` (none: not)."""
+    with contextlib.suppress(Exception):            # stderr without a file descriptor (tests)
+        faulthandler.enable(file=sys.stderr)
+        if seconds and seconds > 0:
+            faulthandler.dump_traceback_later(seconds, repeat=False, file=sys.stderr, exit=False)
+            return True
+    return False
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser()
     p.add_argument("strategy")
@@ -110,7 +126,10 @@ def main(argv=None) -> None:
                    help="complete the price loads with AlphaVantage (cache directory)")
     p.add_argument("--session", default=None, help="the close the prices are completed to")
     p.add_argument("--fresh-config", default=None, help="JSON: strict, tolerance, proxies, approximate")
+    p.add_argument("--faulthandler-after", type=float, default=None, metavar="SECONDS",
+                   help="dump every thread's stack to stderr after this long (a hang says where)")
     args = p.parse_args(argv)
+    arm_faulthandler(args.faulthandler_after)
 
     os.environ["PWB_BACKTEST_ENGINE"] = "tradewind"
     os.environ.setdefault("TQDM_DISABLE", "1")

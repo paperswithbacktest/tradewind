@@ -20,6 +20,13 @@ AlphaVantage giving the rest. A symbol still stale is listed per sleeve (``stale
 it aside, under ``block`` the call raises. The last date of the point-in-time universe each sleeve loaded is
 kept too (``universe_last``; the session's ``universe_age`` alert).
 
+A worker is stopped after ``worker_timeout_minutes`` (45 by default) and its sleeve is in
+error for the day; after ``session_deadline_minutes`` (180) from the provider's start, the
+sleeves not yet run are in error without running (``not_run``), and a worker still running
+then is stopped at the deadline. Each worker writes its stdout and stderr, unbuffered, to
+``logs/workers/TAG/SLUG.log`` next to ``cache_dir``, and dumps the stacks of its threads there
+(``faulthandler``) a minute before its time is up: a worker that hangs says where.
+
 ``ReplayProvider`` runs each strategy once up to ``until`` and serves every earlier day from
 that run: a strategy is causal, so its book at a past close is the same whether the run
 stopped there or went on (look-ahead is the exception, and the reason a strategy reading
@@ -44,6 +51,11 @@ from .meta import MetaPortfolio
 from .runner import StaleData
 
 FRESH_SOURCES = ("alphavantage", "ibkr", "kraken")
+DUMP_BEFORE_TIMEOUT = 60.0          # seconds: the worker's stacks are dumped this long before it is stopped
+
+
+class DeadlinePassed(RuntimeError):
+    """The session's deadline came before this sleeve ran: it is in error without running."""
 
 
 def parse_sources(text: str | None) -> tuple[str, ...]:
@@ -112,10 +124,24 @@ class PwbProvider:
     """Catalogue strategies through pwb-toolbox, one subprocess each (see the module doc)."""
 
     def __init__(self, meta: MetaPortfolio, cache_dir: str, *, python: str | None = None,
-                 papers_dir: str | None = None, timeout: float = 4 * 3600, log=print,
+                 papers_dir: str | None = None, timeout: float | None = None, log=print,
                  fresh_prices: str | None = None, fresh_cache: str | None = None, ib: dict | None = None,
-                 ib_factory=None, kraken_factory=None):
+                 ib_factory=None, kraken_factory=None, deadline_minutes: float | None = None,
+                 log_dir: str | None = None):
         self.meta = meta
+        # one worker's time (seconds) and the session's deadline (a time.monotonic() instant)
+        minutes = getattr(meta, "worker_timeout_minutes", 45.0)
+        self.timeout = float(timeout) if timeout is not None else float(minutes) * 60.0
+        if not self.timeout > 0:
+            raise ValueError("the worker timeout is a number of seconds, above 0")
+        if deadline_minutes is None:
+            deadline_minutes = getattr(meta, "session_deadline_minutes", 0.0)
+        self.deadline: float | None = (time.monotonic() + float(deadline_minutes) * 60.0
+                                       if deadline_minutes and deadline_minutes > 0 else None)
+        self.not_run: list[str] = []                # the sleeves the deadline left unrun
+        self.done: list[str] = []                   # the sleeves whose book this call has
+        self.timed_out: list[str] = []              # the sleeves whose worker was stopped
+        self.worker_logs: dict[str, str] = {}       # {slug: its worker's log}
         self.fresh_sources = parse_sources(fresh_prices if fresh_prices is not None else meta.fresh_prices)
         self.fresh_prices = ",".join(self.fresh_sources) or None
         if "alphavantage" in self.fresh_sources:
@@ -152,7 +178,9 @@ class PwbProvider:
         self.cache_dir = os.path.abspath(os.path.expanduser(cache_dir))
         self.python = os.path.expanduser(python or meta.python or sys.executable)
         self.papers_dir = os.path.expanduser(papers_dir or meta.papers_dir)
-        self.timeout = timeout
+        self.log_dir = os.path.abspath(os.path.expanduser(
+            log_dir or os.path.join(os.path.dirname(self.cache_dir), "logs", "workers")))
+        self._log_folder: str | None = None
         self.log = log
         self.seconds: dict[str, float] = {}
         self.errors: dict[str, str] = {}            # the sleeves of the last books() that failed
@@ -165,8 +193,12 @@ class PwbProvider:
         src = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
         env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         env.update({"PWB_BACKTEST_ENGINE": "tradewind", "TQDM_DISABLE": "1", "MPLBACKEND": "Agg",
-                    "PAPERS_DIR": self.papers_dir})
+                    "PAPERS_DIR": self.papers_dir, "PYTHONUNBUFFERED": "1"})
         return env
+
+    def remaining(self) -> float | None:
+        """Seconds left before the session's deadline (None: no deadline)."""
+        return None if self.deadline is None else self.deadline - time.monotonic()
 
     def run_one(self, slug: str, path: str, out: str, *, since: str, last_n: int, until: str | None) -> dict:
         cmd = [self.python, "-m", "tradewind.live.daily.pwb_worker", path, out, "--slug", slug,
@@ -177,12 +209,30 @@ class PwbProvider:
             cmd += ["--fresh-prices", self.fresh_cache, "--fresh-config", json.dumps(self._fresh_config())]
             if not until and self._ib_session:      # the session the IB bars were collected for
                 cmd += ["--session", self._ib_session]
+        timeout, cause = self.timeout, f"worker timeout {self.timeout / 60:g} min"
+        left = self.remaining()
+        if left is not None and left < timeout:
+            if left <= 0:
+                raise DeadlinePassed(f"{slug}: not run, the session's deadline has passed")
+            timeout, cause = left, "the session's deadline"
+        cmd += ["--faulthandler-after", f"{max(1.0, timeout - DUMP_BEFORE_TIMEOUT):.0f}"]
+        folder = self._log_folder or os.path.join(self.log_dir, "adhoc")
+        os.makedirs(folder, exist_ok=True)
+        log_path = os.path.join(folder, slug + ".log")
+        self.worker_logs[slug] = log_path
         t0 = time.perf_counter()
-        proc = subprocess.run(cmd, env=self._env(), capture_output=True, text=True, timeout=self.timeout,
-                              check=False)
+        try:
+            with open(log_path, "w", encoding="utf-8") as log_fh:
+                proc = subprocess.run(cmd, env=self._env(), stdout=log_fh, stderr=subprocess.STDOUT, text=True,
+                                      timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            self.seconds[slug] = time.perf_counter() - t0
+            self.timed_out.append(slug)
+            raise RuntimeError(f"{slug}: stopped after {timeout / 60:.1f} min ({cause}); "
+                               f"its log and stacks: {log_path}") from None
         self.seconds[slug] = time.perf_counter() - t0
         if not os.path.exists(out):
-            tail = (proc.stderr or proc.stdout or "")[-1500:]
+            tail = (_tail(log_path) or getattr(proc, "stderr", None) or getattr(proc, "stdout", None) or "")[-1500:]
             raise RuntimeError(f"{slug}: the strategy run wrote no book (exit {proc.returncode}):\n{tail}")
         with open(out, encoding="utf-8") as fh:
             payload = json.load(fh)
@@ -346,8 +396,10 @@ class PwbProvider:
             tag += "-fresh"                         # books on the monthly data are not these
         folder = os.path.join(self.cache_dir, tag)
         os.makedirs(folder, exist_ok=True)
+        self._log_folder = os.path.join(self.log_dir, tag)
         out: dict[str, dict[str, SleeveBook]] = {}
         self.errors, self.stale, self.stale_info, self.universe_last = {}, {}, {}, {}
+        self.not_run, self.timed_out, self.done = [], [], []
         self.fresh = {}
         if "ibkr" in self.fresh_sources:
             self.collect_ib(until)
@@ -357,6 +409,12 @@ class PwbProvider:
         for sleeve in self.meta.sleeves:
             try:
                 out[sleeve.slug] = self._one(sleeve, folder, as_of, last_n, until)
+                self.done.append(sleeve.slug)
+            except DeadlinePassed as exc:
+                self.errors[sleeve.slug] = str(exc)
+                self.not_run.append(sleeve.slug)
+                failures.append(exc)
+                self.log(f"[signal] {sleeve.slug}: NOT RUN (the session's deadline has passed)")
             except (StaleData, RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
                 # the next sleeves still run: one run lists every sleeve in error, and their
                 # books are cached for the rerun
@@ -408,6 +466,17 @@ class PwbProvider:
         self.log(f"[signal] {sleeve.slug}: last close {last}"
                  + (" (cached)" if cached else f" in {self.seconds.get(sleeve.slug, 0):.0f} s"))
         return _cut(history, as_of, last_n)
+
+
+def _tail(path: str, size: int = 4000) -> str:
+    """The end of a worker's log ("" when it cannot be read)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - size))
+            return fh.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
 
 
 class ReplayProvider:
@@ -462,4 +531,4 @@ class ReplayProvider:
         return {slug: _cut(h, as_of, last_n) for slug, h in self.history.items()}
 
 
-__all__ = ["FRESH_SOURCES", "EngineProvider", "PwbProvider", "ReplayProvider", "parse_sources", "since_for"]
+__all__ = ["DUMP_BEFORE_TIMEOUT", "FRESH_SOURCES", "DeadlinePassed", "EngineProvider", "PwbProvider", "ReplayProvider", "parse_sources", "since_for"]
