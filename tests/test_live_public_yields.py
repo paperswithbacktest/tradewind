@@ -10,10 +10,11 @@ small; the rows are as served).
 
 What is checked: each answer is read with its missing values dropped; the requests carry a
 declared User-Agent, are spaced per host and cached per session; a refusal (HTTP 403) is not
-asked again; through ``FreshPrices`` the four yields continue the catalogue's price index and
+asked again by the process, a 429 gives the host up for the session, an unreadable answer
+fails at once and only network or server errors are retried; through ``FreshPrices`` the four yields continue the catalogue's price index and
 the Bank of England's two-day publication leaves ``GB10Y`` lagged; ``CH10Y`` and ``AU10Y`` stay
 ``no_source`` with their reason; the VIX refused from IB's own levels is continued with FRED's
-``VIXCLS``, and with Cboe's history when FRED cannot be read; the catalogue's last point
+``VIXCLS``, and with Cboe's history when FRED cannot be read or is the less recent; the catalogue's last point
 (2026-10-30) meets each public series within a few basis points.
 """
 
@@ -88,6 +89,14 @@ class Recorder:
         return self.answer(url)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_hosts(monkeypatch):
+    """Each test starts with no host asked, refused or throttled in the process."""
+    monkeypatch.setattr(pp, "_LAST_REQUEST", {})
+    monkeypatch.setattr(pp, "_REFUSED_HOSTS", {})
+    monkeypatch.setattr(pp, "_THROTTLED_HOSTS", {})
+
+
 def public_client(tmp_path, get, **kw) -> PublicClient:
     kw.setdefault("sleep", lambda s: None)
     return PublicClient(str(tmp_path / "prices"), SESSION, get=get, log=lambda *a: None, **kw)
@@ -140,8 +149,7 @@ def test_requests_declare_who_asks(monkeypatch):
     assert seen["ua"].startswith("tradewind/") and "github.com/paperswithbacktest/tradewind" in seen["ua"]
 
 
-def test_requests_to_a_host_are_spaced_and_cached_per_session(tmp_path, monkeypatch):
-    monkeypatch.setattr(pp, "_LAST_REQUEST", {})
+def test_requests_to_a_host_are_spaced_and_cached_per_session(tmp_path):
     clock = types.SimpleNamespace(t=100.0)
     waits: list[float] = []
 
@@ -164,14 +172,62 @@ def test_requests_to_a_host_are_spaced_and_cached_per_session(tmp_path, monkeypa
     assert public_client(tmp_path, get).read(SPEC["CA10Y"], "2026-09-26") is not None and len(get.urls) == 3
 
 
-def test_a_refused_access_is_not_asked_again(tmp_path):
-    def refuse(url):
-        raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)   # type: ignore[arg-type]
+def http_error(code: int, headers: dict | None = None):
+    import email.message
 
-    get = Recorder(refuse)
+    msg = email.message.Message()
+    for k, v in (headers or {}).items():
+        msg[k] = v
+
+    def fail(url):
+        raise urllib.error.HTTPError(url, code, "error", msg, None)
+
+    return fail
+
+
+def test_a_refused_host_is_never_asked_again_by_the_process(tmp_path):
+    get = Recorder(http_error(403))
     with pytest.raises(AccessRefused, match="HTTP 403"):
         public_client(tmp_path, get).read(SPEC["GB10Y"], "2026-08-05")
+    assert len(get.urls) == 1                                          # not retried
+    other = Recorder()                                                 # another client, another series: same host
+    with pytest.raises(AccessRefused, match="not asked again"):
+        public_client(tmp_path / "b", other).read(pp.PublicSeries(BONDS, "GB5Y", "IUDSNZC", source="boe"),
+                                                  "2026-08-05")
+    assert other.urls == []
+    assert public_client(tmp_path / "c", other).read(SPEC["CA10Y"], "2026-08-05") is not None   # other hosts asked
+
+
+def test_too_many_requests_gives_the_host_up_for_the_session(tmp_path):
+    get = Recorder(http_error(429, {"Retry-After": "3600"}))
+    waits: list[float] = []
+    with pytest.raises(pp.Throttled, match="Retry-After 3600"):
+        public_client(tmp_path, get, sleep=waits.append).read(SPEC["CA10Y"], "2026-08-05")
+    assert len(get.urls) == 1 and not any(w >= 3600 for w in waits)    # not retried, not waited for
+    with pytest.raises(pp.Throttled):
+        public_client(tmp_path, get).read(SPEC["CA10Y"], "2026-08-05")
     assert len(get.urls) == 1
+
+
+def test_an_unreadable_answer_fails_at_once_and_a_network_failure_is_retried(tmp_path):
+    get = Recorder(lambda url: "<HTML><TITLE>Maintenance</TITLE></HTML>")
+    with pytest.raises(RuntimeError, match="cannot be read"):
+        public_client(tmp_path, get).read(SPEC["DE10Y"], "2026-08-05")
+    assert len(get.urls) == 1
+    get = Recorder(http_error(404))
+    with pytest.raises(RuntimeError, match="HTTP 404"):
+        public_client(tmp_path, get).read(SPEC["DE10Y"], "2026-08-05")
+    assert len(get.urls) == 1
+    answers = [OSError("timed out"), urllib.error.HTTPError("u", 503, "busy", None, None)]   # type: ignore[arg-type]
+
+    def flaky(url):
+        if answers:
+            raise answers.pop(0)
+        return publisher(url)
+
+    get = Recorder(flaky)
+    assert public_client(tmp_path / "d", get).read(SPEC["DE10Y"], "2026-08-05")["date"].iloc[-1] == "2026-12-04"
+    assert len(get.urls) == 3
 
 
 # -- through FreshPrices -------------------------------------------------------------------------------
@@ -200,8 +256,7 @@ def catalogue_rows(symbol: str, until: str = "2026-10-30", basis_bp: float = 3.0
                          "high": px, "low": px, "close": px, "volume": 0})
 
 
-def test_the_four_yields_continue_the_catalogue_and_the_others_say_why(tmp_path, monkeypatch):
-    monkeypatch.setattr(pp, "_LAST_REQUEST", {})
+def test_the_four_yields_continue_the_catalogue_and_the_others_say_why(tmp_path):
     f, _ = fresh_with(tmp_path, Recorder())
     flat = catalogue_rows("DE10Y")
     others = [flat.assign(symbol=s) for s in ("CH10Y", "AU10Y")]
@@ -238,8 +293,7 @@ def ib_levels(levels: dict[str, float]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def test_vix_refused_from_ib_is_continued_with_the_public_series(tmp_path, monkeypatch):
-    monkeypatch.setattr(pp, "_LAST_REQUEST", {})
+def test_vix_refused_from_ib_is_continued_with_the_public_series(tmp_path):
     days = sessions("2026-09-01", SESSION)
     vix = price_path(days, 18.0, 3)
     ib = dict(vix)
@@ -256,8 +310,7 @@ def test_vix_refused_from_ib_is_continued_with_the_public_series(tmp_path, monke
     assert any("IB index levels refused" in m and "FRED VIXCLS" in m for m in logs)
 
 
-def test_vix_falls_back_on_cboe_when_fred_cannot_be_read(tmp_path, monkeypatch):
-    monkeypatch.setattr(pp, "_LAST_REQUEST", {})
+def test_vix_falls_back_on_cboe_when_fred_cannot_be_read(tmp_path):
     cboe = parse_answer(CBOE, recorded("cboe_vix_tail.csv"))
     levels = dict(zip(cboe["date"], cboe["value"]))
     f, logs = fresh_with(tmp_path, Recorder())                          # FRED: 404
@@ -268,8 +321,25 @@ def test_vix_falls_back_on_cboe_when_fred_cannot_be_read(tmp_path, monkeypatch):
     assert any("FRED VIXCLS not read" in m for m in logs)
 
 
-def test_ib_refused_and_no_public_series_stays_diverged(tmp_path, monkeypatch):
-    monkeypatch.setattr(pp, "_LAST_REQUEST", {})
+def test_a_lagged_fred_vix_gives_way_to_a_more_recent_cboe_series(tmp_path):
+    cboe = parse_answer(CBOE, recorded("cboe_vix_tail.csv"))
+    levels = dict(zip(cboe["date"], cboe["value"]))
+    fred = "observation_date,VIXCLS\n" + "".join(f"{d},{v}\n" for d, v in levels.items() if d < "2026-12-02")
+    get = Recorder(lambda url: fred if "fred.stlouisfed.org" in url else publisher(url))
+    f, logs = fresh_with(tmp_path, get)
+    out = f.extend(INDICES, vix_rows(levels, "2026-11-20"))
+    assert f.public["VIX"].source == "Cboe" and str(out["date"].max()) == SESSION and "VIX" not in f.stale
+    assert any("Cboe VIX reaches 2026-12-03, FRED VIXCLS only 2026-12-01" in m for m in logs)
+    assert sum("fred.stlouisfed.org" in u for u in get.urls) == 1 and sum("cboe.com" in u for u in get.urls) == 1
+    # FRED up to date: Cboe is not asked
+    fred = "observation_date,VIXCLS\n" + "".join(f"{d},{v}\n" for d, v in levels.items())
+    get = Recorder(lambda url: fred if "fred.stlouisfed.org" in url else publisher(url))
+    g, _ = fresh_with(tmp_path / "g", get)
+    g.extend(INDICES, vix_rows(levels, "2026-11-20"))
+    assert g.public["VIX"].source == "FRED" and not any("cboe.com" in u for u in get.urls)
+
+
+def test_ib_refused_and_no_public_series_stays_diverged(tmp_path):
     days = sessions("2026-09-01", SESSION)
     vix = price_path(days, 18.0, 3)
     ib = dict(vix)

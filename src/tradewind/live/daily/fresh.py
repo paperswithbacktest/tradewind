@@ -753,42 +753,60 @@ class FreshPrices:
         """``s`` continued with its public daily series (``public_prices.py``) when it has one;
         False when it has none, or no public source could be read or has anything newer (the
         next source is tried). The alternatives of a symbol (``PUBLIC_FALLBACKS``) are asked in
-        turn until one answers. ``prior``: why an earlier source was refused, kept in the
-        reason when the public series is refused too."""
+        turn: until one answers, and while the best answer so far is ``lagged`` (it ends before
+        the market's last close), so that the most recent series is kept -- on a tie, the
+        first one asked. ``prior``: why an earlier source was refused, kept in the reason when
+        the public series is refused too."""
         from .public_prices import public_alternatives, splice_public
 
         specs = public_alternatives(repo, s) if self.fred is not None else []
         last = str(lasts[s])[:10]
         start = (_dt.date.fromisoformat(last) - _dt.timedelta(days=120)).isoformat()
+        best = None                                  # (spec, rows, splice) of the most recent filled answer
         for spec in specs:
+            if best is not None and best[2].last_after >= self.market_close():
+                break
             try:
                 series = self.fred.read(spec, start)  # type: ignore[attr-defined]
             except Exception as exc:  # noqa: BLE001 - the next source is tried, said in the log
                 self.log(f"[prices] {s}: {spec.label} not read: {exc}")
                 continue
             new_rows, done = splice_public(frame[frame["symbol"] == s], series, spec, self.session)
-            self.public[s] = done
             if done.status == "current":
+                if best is None:
+                    self.public[s] = done
                 continue
             if done.alert:
                 self.log(f"[prices] {done.alert}")
             if done.status == "refused":
+                if best is not None:                 # a lagged answer is at hand: kept, the refusal said
+                    self.log(f"[prices] {s}: {spec.label} not used: {done.reason}")
+                    continue
+                self.public[s] = done
                 self._mark_stale(s, repo, last, "diverged", done.reason + (f"; {prior}" if prior else ""))
                 return True
-            parts.append(new_rows)
-            replaced.add(s)
-            self.served[s] = "public"
-            self.stale.pop(s, None)                 # an earlier source's refusal is superseded
-            self.stale_info.pop(s, None)
-            self.log(f"[prices] {s}: continued with {spec.label} since {done.anchor} (factor {done.factor:.6f}, "
-                     f"median gap {done.median_gap:.3%} over {done.checked_days} days)"
-                     + (f" -- {prior}" if prior else ""))
-            if done.last_after < self.market_close():
-                self._mark_stale(s, repo, done.last_after, "lagged",
-                                 f"{spec.label} ends on {done.last_after} (a day's value is published after the "
-                                 "session's close)")
-            return True
-        return False
+            if best is None or done.last_after > best[2].last_after:
+                if best is not None:
+                    self.log(f"[prices] {s}: {spec.label} reaches {done.last_after}, {best[0].label} only "
+                             f"{best[2].last_after}: the most recent is kept")
+                best = (spec, new_rows, done)
+        if best is None:
+            return False
+        spec, new_rows, done = best
+        self.public[s] = done
+        parts.append(new_rows)
+        replaced.add(s)
+        self.served[s] = "public"
+        self.stale.pop(s, None)                     # an earlier source's refusal is superseded
+        self.stale_info.pop(s, None)
+        self.log(f"[prices] {s}: continued with {spec.label} since {done.anchor} (factor {done.factor:.6f}, "
+                 f"median gap {done.median_gap:.3%} over {done.checked_days} days)"
+                 + (f" -- {prior}" if prior else ""))
+        if done.last_after < self.market_close():
+            self._mark_stale(s, repo, done.last_after, "lagged",
+                             f"{spec.label} ends on {done.last_after} (a day's value is published after the "
+                             "session's close)")
+        return True
 
     def _index(self, repo: str, frame: pd.DataFrame, behind: list[str], lasts) -> tuple[list, set]:
         """The indices and bonds behind: IB's own index levels, then a public daily series

@@ -508,7 +508,32 @@ gap of 0, but the dataset's VIX differs from the published close on several Thur
 (`tools/check_public_series.py`, the 20 days to 2026-10-29, then the dataset's last bar of
 2026-10-30 against the public value of that day): `DE10Y` factor 1.00495, median 5.1 bp, last
 bar -8.1 bp; `CA10Y` 1.00000, 0.9 bp, +1.9 bp; `JP10Y` 1.00211, 2.2 bp, -4.7 bp; `GB10Y`
-0.99804, 2.3 bp, +1.5 bp. FRED publishes a day's value the next business day, the Bank of
+0.99804, 2.3 bp, +1.5 bp.
+
+*The factor `k` is carried onto the new bars.* A new bar is the public value, in the dataset's
+unit, times `k`: the basis between the two series at the junction is kept, so that the
+continued series has no jump. For a yield, a factor `k` moves the yield read back from the new
+bars by about `(1 + y) ln(k) / 10`, some 10 bp of yield for 1 % of price: up to about 20 bp at
+the 2 % offset the junction accepts. The new bars are then the publisher's yield plus that
+constant basis, not the publisher's number itself. The basis is in the report: `factor` and
+`yield_gap_bp` (median and largest gap, in basis points of yield, over the checked days). On
+2026-12-05: `DE10Y` k 1.00495, about 5 bp below the Bundesbank's yield; `JP10Y` k 1.00211,
+about 2 bp below the MoF's; `GB10Y` k 0.99804, about 2 bp above the Bank of England's;
+`CA10Y` k 1.00000.
+
+*The Bank of England's convention.* The Bank of England's yields are read off a fitted curve
+(the variable roughness penalty spline of Anderson and Sleath, 2001), from gilt prices, green
+gilts excluded, Actual/Actual. They "are continuously compounded and quoted on an annual
+basis" (Bank of England, "Yield curves", statistics pages), while the dataset's price index
+is `100 / (1 + y)^10`, annual compounding. Tradewind puts the published number into that
+formula as it is, without turning it into an annual rate: that is how the dataset's `GB10Y`
+reads it. On 2026-10-30 the Bank's 5.2767 % gives a price of 59.797 against the dataset's
+59.712 (+1.5 bp). Turned into an annual rate first (`e^y - 1` = 5.418 %), it would give 58.998,
+1.2 % of price or about 13 bp away. Whatever basis is left goes into `k`, as above. `IUDMNZC`
+is a zero-coupon yield; the Bank's par yield (`IUDMNPY`) agrees too (median gap 0.065 % on
+the same days) but is not used.
+
+FRED publishes a day's value the next business day, the Bank of
 England two to three days later: at the evening run such a series usually ends a session or
 more before, and the symbol stays stale with the cause `lagged` (a signal a day or two old,
 instead of frozen at the monthly refresh). Two yields stay `no_source`, with the reason:

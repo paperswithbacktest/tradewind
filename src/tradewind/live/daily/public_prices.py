@@ -15,7 +15,8 @@ catalogue      public daily series                                  conversion
 ``JP10Y``      Japan's Ministry of Finance, JGB constant maturity   ``100 / (1 + y)^10``
                ``10Y`` column (``jgbcme.csv``, ``jgbcme_all.csv``)
 ``GB10Y``      Bank of England IADB ``IUDMNZC`` (10-year nominal    ``100 / (1 + y)^10``
-               zero coupon, %)
+               zero coupon, %; continuously compounded, put in the
+               formula as published: docs/live-paper.md)
 ``VIX``        FRED ``VIXCLS`` (close); if FRED cannot be read,     none: the same level
                Cboe's ``VIX_History.csv``
 =============  ===================================================  ==========================
@@ -41,8 +42,10 @@ redistributed).
 its version and where it lives), two requests to the same host are at least
 ``MIN_INTERVAL`` seconds apart, an answer is cached per session (``CACHE/SESSION/public/``)
 and asked again only when it does not reach the session and is older than
-``REFRESH_SECONDS``. A server that refuses access (HTTP 401, 403, 451) is not asked again in
-the same call: the refusal is said to the caller and the next source is tried.
+``REFRESH_SECONDS``. A host that refuses access (HTTP 401, 403, 451) is never asked again by
+the process, and one that answers HTTP 429 is given up for the session (its ``Retry-After``
+is said, not waited for): the caller is told and the next source is tried. Only a network
+failure or a server error (5xx) is retried; an answer that cannot be read fails at once.
 
 **The junction.** The public values are put in the catalogue's unit (a yield becomes the
 dataset's price index), then chained on the dataset like the other fresh sources: the anchor
@@ -358,11 +361,21 @@ def _http_get(url: str, timeout: float = 30.0) -> str:
 
 
 class AccessRefused(RuntimeError):
-    """The server refused access (HTTP 401, 403, 451): not asked again, never worked around."""
+    """The server refused access (HTTP 401, 403, 451): the host is not asked again by the
+    process, and the refusal is never worked around."""
+
+
+class Throttled(RuntimeError):
+    """The server asked to slow down (HTTP 429): the host is not asked again by the process
+    (a run is one session), whatever its ``Retry-After``."""
 
 
 #: when each host was last asked (monotonic seconds), shared by every client of the process
 _LAST_REQUEST: dict[str, float] = {}
+#: hosts that refused access, and why: never asked again by the process
+_REFUSED_HOSTS: dict[str, str] = {}
+#: hosts that answered HTTP 429, and their Retry-After: not asked again by the process
+_THROTTLED_HOSTS: dict[str, str] = {}
 
 
 class PublicClient:
@@ -405,6 +418,10 @@ class PublicClient:
 
     def _polite_get(self, url: str) -> str:
         host = urllib.parse.urlsplit(url).netloc
+        if host in _REFUSED_HOSTS:
+            raise AccessRefused(f"{host}: {_REFUSED_HOSTS[host]}; not asked again in this process")
+        if host in _THROTTLED_HOSTS:
+            raise Throttled(f"{host}: {_THROTTLED_HOSTS[host]}; not asked again in this process")
         last = _LAST_REQUEST.get(host)
         if last is not None:
             wait = last + self.min_interval - self.monotonic()
@@ -413,20 +430,39 @@ class PublicClient:
         try:
             self.calls += 1
             return self.get(url)
+        except urllib.error.HTTPError as exc:
+            if exc.code in REFUSED_HTTP:
+                _REFUSED_HOSTS[host] = f"access refused (HTTP {exc.code})"
+                raise AccessRefused(f"{host}: access refused (HTTP {exc.code}), not asked again") from exc
+            if exc.code == 429:
+                after = (exc.headers or {}).get("Retry-After") if exc.headers is not None else None
+                _THROTTLED_HOSTS[host] = "too many requests (HTTP 429" + (f", Retry-After {after}" if after else "") + ")"
+                raise Throttled(f"{host}: {_THROTTLED_HOSTS[host]}, given up for the session") from exc
+            raise
         finally:
             _LAST_REQUEST[host] = self.monotonic()
 
     def _fetch(self, url: str, spec: PublicSeries) -> pd.DataFrame:
+        """One answer, read. Retried only on a network failure or a server error (5xx);
+        a refusal, a throttling, another HTTP error or an answer that cannot be read is a
+        failure at once."""
         last: Exception | None = None
         for attempt in range(self.retries + 1):
             try:
-                return parse_answer(spec, self._polite_get(url))
+                text = self._polite_get(url)
+            except (AccessRefused, Throttled):
+                raise
             except urllib.error.HTTPError as exc:
-                if exc.code in REFUSED_HTTP:
-                    raise AccessRefused(f"{spec.label}: access refused (HTTP {exc.code}), not asked again") from exc
+                if exc.code < 500:
+                    raise RuntimeError(f"{spec.label} not read: HTTP {exc.code}") from exc
                 last = exc
-            except Exception as exc:  # noqa: BLE001 - retried, then said to the caller
+            except Exception as exc:  # noqa: BLE001 - a network failure: retried, then said
                 last = exc
+            else:
+                try:
+                    return parse_answer(spec, text)
+                except ValueError as exc:
+                    raise RuntimeError(f"{spec.label} not read: the answer cannot be read ({exc})") from exc
             if attempt < self.retries:
                 self.sleep(2.0 * (attempt + 1))
         raise RuntimeError(f"{spec.label} not read: {type(last).__name__}: {last}")
@@ -566,5 +602,5 @@ def _like(value, template):
 
 
 __all__ = ["ALERT", "CHECK_DAYS", "NO_PUBLIC_DAILY", "PUBLIC_FALLBACKS", "PUBLIC_SERIES", "SOURCE_LABELS", "TOLERANCE",
-           "AccessRefused", "FredClient", "PublicClient", "PublicSeries", "PublicSplice", "parse_answer",
+           "AccessRefused", "FredClient", "PublicClient", "PublicSeries", "PublicSplice", "Throttled", "parse_answer",
            "parse_csv", "public_alternatives", "public_series", "source_urls", "splice_public", "user_agent"]
