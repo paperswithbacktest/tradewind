@@ -5,6 +5,18 @@ compatible API, and every such break is listed here and in `docs/migrating-from-
 
 ## Unreleased
 
+### Fixed
+
+- The recursive smoothings start on a series' first value: `EMA` (and `MACD`, built on it),
+  `RSI` and `ATR` seeded on the NaN in front of a late series (a feed listed after the start
+  of the panel, once pwb-toolbox stops back-filling it) and stayed NaN for the whole run, or,
+  for the RSI, counted those bars as no move. They are now NaN up to the first bar with a
+  value, then exactly the indicator of the series that starts on that bar, valid after
+  `period` values, computed from past bars only. A series whose first bar has a value is
+  unchanged bit for bit. Also fixes an `EMA` or `RSI` of another indicator (NaN before its
+  minimum period): the EMA was NaN for the whole run, the RSI seeded on zeros; both are now
+  the oracle's bit for bit. A NaN after the first value is carried as before.
+
 ### New (opt-in)
 
 - Feeds take the lines a subclass declares, as in backtrader: `class F(PandasData): lines =
