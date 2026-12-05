@@ -72,6 +72,12 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--sleeve-error-policy", choices=["skip", "block"],
                    help="a sleeve in error: skip (set aside for the day, its holdings kept, the others "
                         "proposed; default) or block (nothing proposed); default: the meta-portfolio's")
+    g.add_argument("--worker-timeout", dest="worker_timeout_minutes", type=float, metavar="MINUTES",
+                   help="stop one sleeve's run after this many minutes (the sleeve is in error for the day); "
+                        "default: the meta-portfolio's (45)")
+    g.add_argument("--session-deadline", dest="session_deadline_minutes", type=float, metavar="MINUTES",
+                   help="after this many minutes the sleeves not yet run are in error without running "
+                        "(0: no deadline); default: the meta-portfolio's (180)")
     g.add_argument("--lot", type=float)
     g.add_argument("--min-order", type=float, dest="min_order_notional")
     g.add_argument("--python", help="the Python that has pwb-toolbox")
@@ -110,7 +116,7 @@ def parser() -> argparse.ArgumentParser:
 #: the command-line options that override the meta-portfolio file
 OVERRIDES = ("capital", "capital_currency", "account_currency", "leverage", "max_gross", "rebalance", "lot",
              "min_order_notional", "python", "papers_dir", "borrow_source", "stale_symbol_policy",
-             "out_of_universe_policy", "sleeve_error_policy")
+             "out_of_universe_policy", "sleeve_error_policy", "worker_timeout_minutes", "session_deadline_minutes")
 
 
 def make_provider(args, meta: MetaPortfolio, directory: str) -> PwbProvider:

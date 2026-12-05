@@ -60,6 +60,11 @@ it is, its ``leverage_meta`` column giving the leverage. YAML / JSON carry the o
                                    #   new -- and the others are proposed; block: nothing proposed
     sleeve_error_max_weight: 0.5   # skip: when the sleeves in error weigh more than this part of
                                    #   the summed weights, nothing is proposed after all
+    worker_timeout_minutes: 45     # a sleeve's run (one worker process) is stopped after this and
+                                   #   the sleeve is in error for the day
+    session_deadline_minutes: 180  # after this from the provider's start, the sleeves not yet run
+                                   #   are in error without running (0: no deadline); the report
+                                   #   is written either way
     sleeves:
       - {slug: protective_asset_allocation_paa_..., weight: 0.075}
       - {slug: decomposing_the_price_earnings_ratio, weight: 0.109,
@@ -136,6 +141,8 @@ class MetaPortfolio:
     universe_max_age_days: float = 35.0     # the point-in-time universe's last date may lag the session this much
     sleeve_error_policy: str = "skip"   # skip: a sleeve in error is set aside for the day; block: nothing proposed
     sleeve_error_max_weight: float = 0.5    # skip: above this part of the summed weights in error, nothing proposed
+    worker_timeout_minutes: float = 45.0    # one sleeve's worker process is stopped after this (error for the day)
+    session_deadline_minutes: float = 180.0 # the sleeves not run by then are in error without running; 0: none
 
     def __post_init__(self):
         if self.rebalance not in REBALANCE:
@@ -171,6 +178,12 @@ class MetaPortfolio:
         if not 0.0 <= self.sleeve_error_max_weight <= 1.0:
             raise ValueError("sleeve_error_max_weight is a fraction of the summed weights, between 0 and 1")
         self.stale_symbol_max_weight = float(self.stale_symbol_max_weight)
+        self.worker_timeout_minutes = float(self.worker_timeout_minutes)
+        if not self.worker_timeout_minutes > 0:
+            raise ValueError("worker_timeout_minutes is a number of minutes, above 0")
+        self.session_deadline_minutes = float(self.session_deadline_minutes or 0.0)
+        if self.session_deadline_minutes < 0:
+            raise ValueError("session_deadline_minutes is a number of minutes, 0 (none) or above")
         self.universe_max_age_days = float(self.universe_max_age_days)
         if not self.universe_max_age_days > 0:
             raise ValueError("universe_max_age_days is a number of calendar days, above 0")

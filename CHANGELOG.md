@@ -3,6 +3,17 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## Unreleased
+
+### Added
+
+- Live paper trading: a sleeve's worker is stopped after `worker_timeout_minutes` (45; was a fixed
+  4 hours) and the sleeves not run by `session_deadline_minutes` (180) are in error without
+  running, with the alerts `worker_timeout` and `session_deadline`; both are options of the
+  meta-portfolio and of the session's command line. Each worker writes an unbuffered log per sleeve
+  (`logs/workers/`) and dumps its stacks a minute before it is stopped. A SIGTERM marks the
+  session `failed` and writes the report instead of leaving it `running`.
+
 ## 0.0.5 (Dec 2026)
 
 Three pull requests merged on `main` since 0.0.4 (#67, #68, #69). A run whose feeds all start with a
