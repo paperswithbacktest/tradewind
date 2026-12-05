@@ -5,8 +5,15 @@ compatible API, and every such break is listed here and in `docs/migrating-from-
 
 ## 0.0.5 (Dec 2026)
 
-Two pull requests merged on `main` since 0.0.4 (#67, #68). A run whose feeds all start with a
+Three pull requests merged on `main` since 0.0.4 (#67, #68, #69). A run whose feeds all start with a
 value, and that declares no extra feed line, is unchanged bit for bit.
+
+### Added
+
+- Live paper trading reads 10-year sovereign yields for Germany, Canada, Japan and the United
+  Kingdom from public central-bank and finance-ministry series (no key), spliced to the catalogue's
+  last point; Switzerland and Australia stay `no_source`. When IB refuses VIX levels, the public
+  VIXCLS series then the CBOE file are tried (#69).
 
 ### Fixed
 
