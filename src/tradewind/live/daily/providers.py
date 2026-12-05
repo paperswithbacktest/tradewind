@@ -287,7 +287,7 @@ class PwbProvider:
                    ib_fallbacks=len([s for s in fallbacks if s in served.get("alphavantage", set()) | stale]),
                    crosscheck={"n": len(gaps), "max": (gaps[-1][1], gaps[-1][0]) if gaps else None,
                                "over_0.5%": [s for g, s in gaps if g > 0.005]},
-                   public_series={s: {k: v.get(k) for k in ("series", "status", "anchor", "last_after", "factor",
+                   public_series={s: {k: v.get(k) for k in ("source", "series", "status", "anchor", "last_after", "factor",
                                                              "median_gap", "max_gap", "yield_gap_bp", "reason")}
                                   for s, v in sorted(public.items())},
                    public_alerts=dict(sorted(public_alerts.items())))
