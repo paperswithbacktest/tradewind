@@ -12,8 +12,10 @@ How a series is continued (the rule of the data pipeline's vendor tail):
   for crypto. A share class written with a dot (``PBR.A``) is asked as AlphaVantage writes it
   (``PBR-A``) first. Commodities have no source here; a bond or an index has one only through
   a public daily series of the same quantity (``public_prices.py``: ``US10Y`` from FRED's
-  ``DGS10``, ``VIX`` from ``VIXCLS``; off with ``fresh_public_series: false``) or through
-  its *proxy* ETF (below);
+  ``DGS10``, ``DE10Y``, ``CA10Y``, ``JP10Y``, ``GB10Y`` from their central bank or finance
+  ministry, ``VIX`` from ``VIXCLS``; off with ``fresh_public_series: false``) or through
+  its *proxy* ETF (below). When IB's own index levels are refused, the public series is
+  still tried before the symbol is left stale;
 * the chain factor ``k`` is the ratio of the two adjusted closes on the *anchor*, the last
   common day before the dataset's last bar (that bar may be a partial one: the monthly source
   is sometimes downloaded during the session). The dataset's history up to the anchor is
@@ -120,7 +122,7 @@ CAUSES = {
     "silent": "AlphaVantage has no bar after it either (a silent source: halted, renamed?)",
     "no_source": "no fresh source for this dataset",
     "fetch_error": "AlphaVantage could not be read",
-    "lagged": "the public daily source publishes a day's value the next business day (public_prices.py)",
+    "lagged": "the public daily source publishes a day's value a business day or more later (public_prices.py)",
 }
 
 
@@ -620,7 +622,7 @@ class FreshPrices:
     served: dict = field(default_factory=dict)         # symbol -> "ibkr" | "alphavantage"
     ib_fallbacks: dict = field(default_factory=dict)   # symbol -> why IB did not serve it
     crosscheck: dict = field(default_factory=dict)     # symbol -> {date, ib, av, gap}: both sources at hand
-    fred: object | None = None                         # public_prices.FredClient: public daily signal series
+    fred: object | None = None                         # public_prices.PublicClient: public daily signal series
     public: dict = field(default_factory=dict)         # symbol -> public_prices.PublicSplice
     _market: str | None = None
     _memo: dict = field(default_factory=dict)
@@ -632,7 +634,7 @@ class FreshPrices:
                  sources=("alphavantage",), grace: dict | None = None, public: bool = True,
                  **client_kwargs) -> FreshPrices:
         from .ib_prices import IBPriceCache
-        from .public_prices import FredClient
+        from .public_prices import PublicClient
 
         session = session or last_close_session()
         sources = tuple(sources or ("alphavantage",))
@@ -647,7 +649,7 @@ class FreshPrices:
         return cls(AlphaVantage(cache_dir, session, log=log, grace=av_grace, **client_kwargs), session, log=log,
                    strict=strict, tolerance=dict(tolerance or {}), proxies=dict(proxies or {}),
                    approximate=set(approximate), ib=ib, av="alphavantage" in sources, kraken=kraken,
-                   fred=FredClient(cache_dir, session, log=log) if public else None)
+                   fred=PublicClient(cache_dir, session, log=log) if public else None)
 
     def _ib(self, kind: str, symbol: str) -> pd.DataFrame | None:
         """IB's bars for ``symbol`` when the run collected them and they reach the session."""
@@ -746,45 +748,52 @@ class FreshPrices:
                                  f"the ticker was listed anew on {ipo} (AlphaVantage LISTING_STATUS: "
                                  f"{row.get('name', '')}), another series: {info['reason']}")
 
-    def _public(self, repo: str, frame: pd.DataFrame, s: str, lasts, parts: list, replaced: set) -> bool:
+    def _public(self, repo: str, frame: pd.DataFrame, s: str, lasts, parts: list, replaced: set,
+                prior: str = "") -> bool:
         """``s`` continued with its public daily series (``public_prices.py``) when it has one;
-        False when it has none, or the public source could not be read or has nothing newer
-        (the next source is tried)."""
-        from .public_prices import public_series, splice_public
+        False when it has none, or no public source could be read or has anything newer (the
+        next source is tried). The alternatives of a symbol (``PUBLIC_FALLBACKS``) are asked in
+        turn until one answers. ``prior``: why an earlier source was refused, kept in the
+        reason when the public series is refused too."""
+        from .public_prices import public_alternatives, splice_public
 
-        spec = public_series(repo, s) if self.fred is not None else None
-        if spec is None:
-            return False
+        specs = public_alternatives(repo, s) if self.fred is not None else []
         last = str(lasts[s])[:10]
         start = (_dt.date.fromisoformat(last) - _dt.timedelta(days=120)).isoformat()
-        try:
-            series = self.fred.daily(spec.series, start)  # type: ignore[attr-defined]
-        except Exception as exc:  # noqa: BLE001 - the next source is tried, said in the log
-            self.log(f"[prices] {s}: FRED {spec.series} not read: {exc}")
-            return False
-        new_rows, done = splice_public(frame[frame["symbol"] == s], series, spec, self.session)
-        self.public[s] = done
-        if done.status == "current":
-            return False
-        if done.alert:
-            self.log(f"[prices] {done.alert}")
-        if done.status == "refused":
-            self._mark_stale(s, repo, last, "diverged", done.reason)
+        for spec in specs:
+            try:
+                series = self.fred.read(spec, start)  # type: ignore[attr-defined]
+            except Exception as exc:  # noqa: BLE001 - the next source is tried, said in the log
+                self.log(f"[prices] {s}: {spec.label} not read: {exc}")
+                continue
+            new_rows, done = splice_public(frame[frame["symbol"] == s], series, spec, self.session)
+            self.public[s] = done
+            if done.status == "current":
+                continue
+            if done.alert:
+                self.log(f"[prices] {done.alert}")
+            if done.status == "refused":
+                self._mark_stale(s, repo, last, "diverged", done.reason + (f"; {prior}" if prior else ""))
+                return True
+            parts.append(new_rows)
+            replaced.add(s)
+            self.served[s] = "public"
+            self.stale.pop(s, None)                 # an earlier source's refusal is superseded
+            self.stale_info.pop(s, None)
+            self.log(f"[prices] {s}: continued with {spec.label} since {done.anchor} (factor {done.factor:.6f}, "
+                     f"median gap {done.median_gap:.3%} over {done.checked_days} days)"
+                     + (f" -- {prior}" if prior else ""))
+            if done.last_after < self.market_close():
+                self._mark_stale(s, repo, done.last_after, "lagged",
+                                 f"{spec.label} ends on {done.last_after} (a day's value is published after the "
+                                 "session's close)")
             return True
-        parts.append(new_rows)
-        replaced.add(s)
-        self.served[s] = "public"
-        self.log(f"[prices] {s}: continued with FRED {spec.series} since {done.anchor} (factor {done.factor:.6f}, "
-                 f"median gap {done.median_gap:.3%} over {done.checked_days} days)")
-        if done.last_after < self.market_close():
-            self._mark_stale(s, repo, done.last_after, "lagged",
-                             f"FRED {spec.series} ends on {done.last_after} (a day's value is published the next "
-                             "business day)")
-        return True
+        return False
 
     def _index(self, repo: str, frame: pd.DataFrame, behind: list[str], lasts) -> tuple[list, set]:
         """The indices and bonds behind: IB's own index levels, then a public daily series
-        (``public_prices.py``), then a proxy ETF."""
+        (``public_prices.py``), then a proxy ETF. IB's levels refused, the public series is
+        still tried; without one, the symbol stays stale (cause ``diverged``)."""
         from .public_prices import NO_PUBLIC_DAILY
 
         parts, replaced = [], set()
@@ -801,8 +810,10 @@ class FreshPrices:
                     self.served[s] = "ibkr"
                 if done.last_after >= self.market_close():
                     continue
-                if done.status == "refused":        # the levels disagree with the dataset's
-                    self._mark_stale(s, repo, done.last_after, "diverged", f"IB index levels: {done.reason}")
+                if done.status == "refused":        # the levels disagree with the dataset's: the public
+                    why = f"IB index levels refused: {done.reason}"    # series of the index is tried
+                    self._mark_stale(s, repo, done.last_after, "diverged", why)
+                    self._public(repo, frame, s, lasts, parts, replaced, prior=why)
                     continue
             if self._public(repo, frame, s, lasts, parts, replaced):
                 continue

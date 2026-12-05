@@ -45,8 +45,9 @@ it is, its ``leverage_meta`` column giving the leverage. YAML / JSON carry the o
     fresh_index_proxies:       # an index continued with an ETF's returns (default: the ETF
       SPX: SPY                 #   substitutes); {} for none
     fresh_index_proxy_approximate: [VIX]   # chained although VIXY does not track the VIX (unchecked)
-    fresh_public_series: true  # signals continued with a public daily series (FRED: US10Y from
-                               #   DGS10, VIX from VIXCLS; public_prices.py); false: not asked
+    fresh_public_series: true  # signals continued with a public daily series (US10Y from FRED,
+                               #   DE/CA/JP/GB10Y from their central bank or finance ministry,
+                               #   VIX from FRED or Cboe; public_prices.py); false: not asked
     stale_symbol_policy: hold  # a symbol still stale after the top-up: hold (default), close, block
     stale_symbol_max_weight: 0.2   # a sleeve with more of its gross on stale symbols stays in error
     out_of_universe_policy: no_new # a name a sleeve holds outside its point-in-time universe: kept,
