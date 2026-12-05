@@ -7,7 +7,8 @@ kept, the new values are the public ones times the median factor); two series th
 the same are refused; one bad day keeps the splice but raises an alert; through
 ``FreshPrices``, US10Y and VIX are continued, a value published the next day leaves the
 symbol stale with the cause ``lagged``, a country without a public daily series says so, a
-FRED that cannot be read falls back on the other sources; the session turns the alert into
+FRED that cannot be read falls back on the other sources (the foreign yields and Cboe:
+``test_live_public_yields.py``); the session turns the alert into
 ``public_series_gap``; answers are cached per session.
 """
 
@@ -139,12 +140,12 @@ def test_bonds_and_vix_are_continued_and_a_next_day_value_is_lagged(tmp_path):
     lag = {d: v for d, v in y.items() if d < SESSION}                   # tomorrow's publication
     fred = Fred({"DGS10": fred_csv("DGS10", lag), "VIXCLS": fred_csv("VIXCLS", vix)})
     f = fresh_with(tmp_path, fred)
-    bonds = pd.concat([bond_rows("US10Y", y, "2026-10-30"), bond_rows("DE10Y", yields(DAYS, 2.6, 8), "2026-10-30")])
+    bonds = pd.concat([bond_rows("US10Y", y, "2026-10-30"), bond_rows("AU10Y", yields(DAYS, 2.6, 8), "2026-10-30")])
     out = f.extend("Bonds-Daily-Price", bonds)
     last = out.groupby("symbol")["date"].max().astype(str)
-    assert last["US10Y"] == "2026-11-17" and last["DE10Y"] == "2026-10-30"
+    assert last["US10Y"] == "2026-11-17" and last["AU10Y"] == "2026-10-30"
     assert f.stale_info["US10Y"]["cause"] == "lagged" and "2026-11-17" in f.stale["US10Y"]
-    assert f.stale_info["DE10Y"]["cause"] == "no_source" and "only a monthly series" in f.stale["DE10Y"]
+    assert f.stale_info["AU10Y"]["cause"] == "no_source" and "only a monthly series" in f.stale["AU10Y"]
     vixrows = pd.DataFrame({"symbol": "VIX", "date": [_dt.date.fromisoformat(d) for d in vix if d <= "2026-10-21"],
                             "close": [v for d, v in vix.items() if d <= "2026-10-21"], "volume": 0})
     out = f.extend("Indices-Daily-Price", vixrows)
@@ -201,7 +202,7 @@ def test_the_session_raises_the_public_alert(tmp_path):
     assert alerts["public_series_gap"] == report["public_alerts"]["VIX"] and out.code == 4
     with open(out.report_md) as fh:
         md = fh.read()
-    assert "signals from FRED: VIX (VIXCLS" in md and "without the account's currency" in md
+    assert "signals from public series: VIX (VIXCLS" in md and "without the account's currency" in md
 
 
 def test_the_client_asks_again_when_the_cache_is_short_of_the_session(tmp_path):

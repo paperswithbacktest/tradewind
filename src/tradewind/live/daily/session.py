@@ -636,8 +636,9 @@ def prices_line(p: dict) -> str:
     public = f", public {p['public']}{pct('public')}" if p.get("public") else ""
     pub = p.get("public_series") or {}
     if pub:
-        tail += "; signals from FRED: " + ", ".join(
-            f"{s} ({v.get('series')}, {v.get('status')}, to {v.get('last_after')}"
+        tail += "; signals from public series: " + ", ".join(
+            f"{s} ({(v['source'] + ' ') if v.get('source') else ''}{v.get('series')}, {v.get('status')}, "
+            f"to {v.get('last_after')}"
             + (f", median gap {v['median_gap']:.2%}" if isinstance(v.get("median_gap"), float)
                and math.isfinite(v["median_gap"]) else "") + ")" for s, v in sorted(pub.items()))
     return (f"fresh prices ({','.join(p.get('sources') or [])}): {p.get('n', 0)} symbol(s), IB {p.get('ibkr', 0)}"

@@ -74,7 +74,7 @@ fresh_close_grace: {equity: 15, fx: 15}   # minutes after the close before the d
 fresh_ib: {client_id: 957}  # the read-only price connection: never the account's client id
 fresh_price_tolerance: {}  # by kind (equity, fx, fx_minor, crypto, index) or symbol ("Fresh prices")
 fresh_index_proxy_approximate: []   # indices continued with a proxy that does not track them
-fresh_public_series: true  # US10Y and VIX continued from a public daily series (FRED, "Fresh prices")
+fresh_public_series: true  # US10Y, DE/CA/JP/GB10Y and VIX continued from public daily series ("Fresh prices")
 sleeves:
   - {slug: dynamic_versus_static_asset_allocation_from_theory_halfway_to_practice, weight: 0.128}
   - {slug: protective_asset_allocation_paa_a_simple_momentum_based_alternative_for_term_deposits, weight: 0.075}
@@ -483,11 +483,19 @@ reads the index's returns, or whose gate is far from its thresholds; the bars ar
 unchecked and the log says they are an approximation.
 
 **Signals from a public daily series.** Some symbols only feed a signal and have a public
-daily equivalent of the same quantity: `US10Y` (`Bonds-Daily-Price`, a price index of the
-10-year yield) from FRED's `DGS10`, turned into the dataset's unit `100 / (1 + y)^10`, and
-`VIX` from FRED's `VIXCLS` (the same level). They are asked before a proxy ETF (after IB's
-own index levels when the run has them), without a key, cached per session
-(`prices/DATE/public/`). The junction (`public_prices.py`): the factor is the *median* of the
+daily equivalent of the same quantity, published without a key: `US10Y` from FRED's `DGS10`;
+`DE10Y` from the Bundesbank (`BBSIS` Svensson curve, 10 years); `CA10Y` from the Bank of
+Canada's Valet (`BD.CDN.10YR.DQ.YLD`); `JP10Y` from Japan's Ministry of Finance (JGB constant
+maturity, `10Y` column of `jgbcme.csv` and `jgbcme_all.csv`); `GB10Y` from the Bank of
+England's IADB (`IUDMNZC`, 10-year nominal zero coupon) -- each yield turned into the dataset's
+unit `100 / (1 + y)^10` -- and `VIX` from FRED's `VIXCLS`, or Cboe's `VIX_History.csv` when
+FRED cannot be read (the same level). They are asked before a proxy ETF, and after IB's own
+index levels when the run has them: when IB's levels are refused (they disagree with the
+dataset's), the public series is still tried before the symbol is left `diverged`. Every
+request declares its `User-Agent` (`tradewind/<version> (+https://github.com/paperswithbacktest/tradewind; ...)`),
+two requests to the same host are at least 2 s apart, answers are cached per session
+(`prices/DATE/public/`), and a server that refuses access (HTTP 401, 403, 451) is not asked
+again. The junction (`public_prices.py`): the factor is the *median* of the
 ratio dataset / public over the last 20 common days up to the anchor, so one bad day in either
 series does not move it; the splice is refused (cause `diverged`) when the factor is more
 than 0.5 % from 1 for an index level (2 % for a 10-year price, about 20 bp of yield) or when
@@ -496,13 +504,45 @@ the median gap is above 0.5 %; a single day beyond 2 % keeps the splice and rais
 points. Measured on 2026-11-24: `US10Y` against `DGS10`, median 0.65 bp (largest 4.2 bp) over
 the 20 days to 2026-10-29, factor 1.00019; `VIX` against `VIXCLS`, factor 1.000000 and a median
 gap of 0, but the dataset's VIX differs from the published close on several Thursdays
-(2026-10-15: 19.99 against 16.46, 21 %), hence an alert. FRED publishes a day's value the next
-business day: at the evening run the series usually ends the session before, and the symbol
-stays stale with the cause `lagged` (a signal one day old, instead of frozen at the monthly
-refresh). The other 10-year yields of the catalogue (`DE10Y`, `JP10Y`, `GB10Y`, `AU10Y`,
-`CA10Y`, `CH10Y`) have no public daily series at FRED -- only the monthly OECD long-term rate
-(`IRLTLT01DEM156N` ...) -- and stay `no_source`, with that reason. `fresh_public_series:
-false` turns the public series off.
+(2026-10-15: 19.99 against 16.46, 21 %), hence an alert. Measured on 2026-12-05
+(`tools/check_public_series.py`, the 20 days to 2026-10-29, then the dataset's last bar of
+2026-10-30 against the public value of that day): `DE10Y` factor 1.00495, median 5.1 bp, last
+bar -8.1 bp; `CA10Y` 1.00000, 0.9 bp, +1.9 bp; `JP10Y` 1.00211, 2.2 bp, -4.7 bp; `GB10Y`
+0.99804, 2.3 bp, +1.5 bp.
+
+*The factor `k` is carried onto the new bars.* A new bar is the public value, in the dataset's
+unit, times `k`: the basis between the two series at the junction is kept, so that the
+continued series has no jump. For a yield, a factor `k` moves the yield read back from the new
+bars by about `(1 + y) ln(k) / 10`, some 10 bp of yield for 1 % of price: up to about 20 bp at
+the 2 % offset the junction accepts. The new bars are then the publisher's yield plus that
+constant basis, not the publisher's number itself. The basis is in the report: `factor` and
+`yield_gap_bp` (median and largest gap, in basis points of yield, over the checked days). On
+2026-12-05: `DE10Y` k 1.00495, about 5 bp below the Bundesbank's yield; `JP10Y` k 1.00211,
+about 2 bp below the MoF's; `GB10Y` k 0.99804, about 2 bp above the Bank of England's;
+`CA10Y` k 1.00000.
+
+*The Bank of England's convention.* The Bank of England's yields are read off a fitted curve
+(the variable roughness penalty spline of Anderson and Sleath, 2001), from gilt prices, green
+gilts excluded, Actual/Actual. They "are continuously compounded and quoted on an annual
+basis" (Bank of England, "Yield curves", statistics pages), while the dataset's price index
+is `100 / (1 + y)^10`, annual compounding. Tradewind puts the published number into that
+formula as it is, without turning it into an annual rate: that is how the dataset's `GB10Y`
+reads it. On 2026-10-30 the Bank's 5.2767 % gives a price of 59.797 against the dataset's
+59.712 (+1.5 bp). Turned into an annual rate first (`e^y - 1` = 5.418 %), it would give 58.998,
+1.2 % of price or about 13 bp away. Whatever basis is left goes into `k`, as above. `IUDMNZC`
+is a zero-coupon yield; the Bank's par yield (`IUDMNPY`) agrees too (median gap 0.065 % on
+the same days) but is not used.
+
+FRED publishes a day's value the next business day, the Bank of
+England two to three days later: at the evening run such a series usually ends a session or
+more before, and the symbol stays stale with the cause `lagged` (a signal a day or two old,
+instead of frozen at the monthly refresh). Two yields stay `no_source`, with the reason:
+`CH10Y` (the Swiss National Bank publishes it, but for non-commercial use only) and `AU10Y`
+(the Reserve Bank of Australia's daily table refuses automated access, and that refusal is
+respected; FRED and the OECD only have a monthly rate). Attribution of the sources: Deutsche
+Bundesbank; Bank of Canada; Ministry of Finance Japan (Public Data License 1.0); Bank of
+England (Open Government Licence); FRED; Cboe. `fresh_public_series: false` turns the public
+series off.
 
 **Stale symbols.** A symbol is *live* when its last bar is within 45 days of the session.
 Older ones are delisted names and are left as they are. The market's last close is SPY's
