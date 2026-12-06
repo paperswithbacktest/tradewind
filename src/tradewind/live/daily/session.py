@@ -35,6 +35,14 @@ One call does the whole day, in this order, and writes the report of the day:
    point-in-time universe the sleeves use, the alerts, and a one-line summary. The exit code says what happened (``EXIT_*`` below); an optional command
    (``--notify-cmd``) is run with the summary when there is an alert.
 
+**Stopped runs.** A sleeve's worker is stopped after ``worker_timeout_minutes`` and the
+sleeves not run by ``session_deadline_minutes`` are in error without running (``providers.py``);
+both are set aside as any sleeve in error, with a ``worker_timeout`` or ``session_deadline``
+alert. A SIGTERM (launchd, a watchdog, ``kill``) no longer leaves the session ``running`` with
+no report: the worker in progress is stopped, every sleeve without a book is marked
+interrupted, the session is marked ``failed`` and the report is written (exit code 5). A send
+already started stays ``sending``, as before: it is checked at the broker by hand.
+
 Exit codes: 0 done (or nothing to do), 2 usage, 3 stale prices or too many sleeves in error
 (nothing proposed), 4 done with alerts (proposed, stale symbols or sleeves set aside
 included), 5 run failed, 6 broker unreachable, 7 another run holds the lock.
@@ -49,6 +57,7 @@ import json
 import math
 import os
 import shlex
+import signal
 import subprocess
 import sys
 from collections.abc import Callable
@@ -71,6 +80,37 @@ EXIT_BUSY = 7
 
 _NS = 1_000_000_000
 FX_RECONCILE_TOLERANCE = 0.03       # relative: a forex position against the previous one plus the orders
+
+
+class Terminated(BaseException):
+    """The run received SIGTERM: not an ``Exception``, so that no ``except Exception`` of the day
+    swallows it on its way to the report."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+        self.name = signal.Signals(signum).name
+
+
+@contextlib.contextmanager
+def _terminate_on_sigterm():
+    """Turn the first SIGTERM into ``Terminated`` (main thread only; elsewhere nothing changes).
+    Later ones are ignored while the report is written."""
+    import threading
+
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def handler(signum, _frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise Terminated(signum)
+
+    previous = signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -256,10 +296,50 @@ class DailySession:
             msg = f"another run holds {lock.path}: nothing done"
             self.log(msg)
             return SessionResult(EXIT_BUSY, status="busy", summary=msg)
+        self._session: str | None = None
+        self._provider = None
         try:
-            return self._run()
+            with _terminate_on_sigterm():
+                try:
+                    return self._run()
+                except Terminated as exc:
+                    return self._terminated(exc)
         finally:
             lock.release()
+
+    def _terminated(self, exc: Terminated) -> SessionResult:
+        """The report of a run stopped by a signal: the sleeves without a book are marked."""
+        session = self._session
+        msg = f"the run was stopped by {exc.name}"
+        if session is None:                         # before the session was marked running
+            self.log(msg + ": nothing done")
+            return SessionResult(EXIT_FAILED, status="failed", summary=msg)
+        provider = self._provider
+        errors = dict(getattr(provider, "errors", {}) or {})
+        done = set(getattr(provider, "done", []) or [])
+        for s in self.meta.sleeves:
+            if s.slug not in errors and s.slug not in done:
+                errors[s.slug] = f"{s.slug}: interrupted ({exc.name}) before its book was written"
+        stale = {k: dict(v) for k, v in (getattr(provider, "stale", {}) or {}).items()}
+        head = f"{msg}; {len(done)} of {len(self.meta.sleeves)} sleeve(s) had their book"
+        marker = self.marker(session)
+        phase = marker.get("phase", "")
+        if phase not in ("sending", "sent"):
+            alerts = [Alert("terminated", head + ", nothing more was proposed or sent")]
+            return self._finish(session, None, alerts, EXIT_FAILED, "failed", errors=errors, stale=stale)
+        # a send had started: say so, and keep in the marker the orders it concerned
+        if phase == "sent":
+            rows = list(marker.get("sent") or [])
+            what = f"the send had finished: {len(rows)} order(s) went to the broker"
+        else:
+            rows = list(marker.get("sending_orders") or [])
+            what = (f"a send had started and did not finish: up to {len(rows)} order(s) may be at the broker, "
+                    "check them by hand; nothing is sent again")
+        listed = ", ".join(f"{r.get('symbol')} {float(r.get('quantity', 0.0)):+g}" for r in rows[:10])
+        alerts = [Alert("terminated", f"{head}; {what}" + (f": {listed}" if listed else ""))]
+        result = self._finish(session, None, alerts, EXIT_FAILED, "failed", errors=errors, stale=stale)
+        self._mark(session, orders_sent_before_stop=rows)
+        return result
 
     def _run(self) -> SessionResult:
         margin = _dt.timedelta(minutes=self.cfg.close_margin_minutes)
@@ -297,9 +377,10 @@ class DailySession:
                 alerts.append(Alert("kill_switch", f"kill switch: {kill.reason}; proposed only, nothing sent"))
                 send = False
         self._mark(session, phase="running", started=self.now.isoformat(timespec="seconds"))
+        self._session = session
 
         try:
-            provider = self.provider_factory()
+            provider = self._provider = self.provider_factory()
         except Exception as exc:  # noqa: BLE001 - reported, not raised
             alerts.append(Alert("run_failed", f"the strategies' provider: {type(exc).__name__}: {exc}"))
             return self._finish(session, None, alerts, EXIT_FAILED, "failed", errors={}, stale={})
@@ -334,6 +415,15 @@ class DailySession:
                                    self.meta.universe_max_age_days)
         if universe is not None and universe["old"]:
             alerts.append(Alert("universe_age", universe_message(universe)))
+        timed_out = list(getattr(provider, "timed_out", []) or [])
+        if timed_out:
+            alerts.append(Alert("worker_timeout", f"{len(timed_out)} sleeve(s) stopped before writing a book: "
+                                + "; ".join(errors.get(s, s) for s in timed_out)))
+        not_run = list(getattr(provider, "not_run", []) or [])
+        if not_run:
+            minutes = getattr(self.meta, "session_deadline_minutes", 0)
+            alerts.append(Alert("session_deadline", f"the session's deadline ({minutes:g} min) passed: "
+                                f"{len(not_run)} sleeve(s) not run: " + ", ".join(not_run)))
         prices = None
         if callable(getattr(provider, "price_report", None)) and getattr(provider, "fresh_prices", None):
             with contextlib.suppress(Exception):    # a report line, never a reason to fail
@@ -388,7 +478,8 @@ class DailySession:
             return fills
 
         def place_once(orders, date):
-            self._mark(session, phase="sending", orders=len(orders))
+            self._mark(session, phase="sending", orders=len(orders),
+                       sending_orders=[{"symbol": o.symbol, "quantity": float(o.quantity)} for o in orders])
             out = place(orders, date)
             self._mark(session, phase="sent", sent=out)
             return out
@@ -763,6 +854,8 @@ def main(argv=None) -> int:
     from .meta import MetaPortfolio
 
     args = parser().parse_args(argv)
+    with contextlib.suppress(Exception):            # a line at a time in a scheduler's log file
+        sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
     if args.replay:
         print("--replay is not a day: use python -m tradewind.live.daily", file=sys.stderr)
         return EXIT_USAGE
@@ -790,6 +883,6 @@ if __name__ == "__main__":
 
 
 __all__ = ["EXIT_ALERT", "EXIT_BROKER", "EXIT_BUSY", "EXIT_FAILED", "EXIT_OK", "EXIT_STALE", "EXIT_USAGE", "Alert",
-           "AlertConfig", "DailySession", "SessionResult", "check_day", "closed_session", "next_open",
+           "AlertConfig", "DailySession", "SessionResult", "Terminated", "check_day", "closed_session", "next_open",
            "out_of_universe_message", "prices_line", "render_markdown", "skipped_message", "stale_message", "universe_line", "universe_message",
            "universe_status"]
