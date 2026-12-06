@@ -708,8 +708,14 @@ class DailyRunner:
                                        f"base currency is USD or the account's (spec/13)")
         if policy.active:
             opens, closes = self._pair_prices(policy, fx, day, books, opens, closes)
+        if hasattr(self.account, "set_fx_dust"):
+            self.account.set_fx_dust(meta.min_order_notional)
         fills = self.account.settle(day, opens, closes)
         snap = self.account.snapshot(closes)
+        notes = getattr(self.account, "notes", None)
+        if isinstance(notes, list):                 # the account's lines (spec/07 § 7.4-7.5): once each
+            warnings += notes
+            notes.clear()
         held = {s: q for s, q in snap.positions.items() if q}
         held_raw = held
         hedge = self._hedge_state(policy, prev, fills, snap, held, closes, fx["rate"]) if policy.active else None

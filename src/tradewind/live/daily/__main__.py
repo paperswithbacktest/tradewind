@@ -144,7 +144,7 @@ def make_account(args, directory: str, send: bool):
                              base_fx=args.base_fx_rate)
     if args.broker == "ibkr":
         return IBPaperAccount(args.host, args.port, args.client_id, account=args.account, send=send,
-                              base_fx=args.base_fx_rate)
+                              base_fx=args.base_fx_rate, journal=os.path.join(directory, "ib_orders.jsonl"))
     return SimAccount(os.path.join(directory, "sim_account.json"), cash=args.sim_cash,
                       use_book_spreads=args.sim_costs == "harness", commission=args.sim_commission,
                       currency=args.sim_currency or args.account_currency, base_fx=args.base_fx_rate)

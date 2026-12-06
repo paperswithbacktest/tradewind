@@ -171,7 +171,8 @@ class Alert:
     message: str        # orders_rejected, missed_open, send_interrupted, kill_switch,
     #                     fills_mismatch, orders_working, notify_failed, symbol_watch, short_borrow,
     #                     stale_symbol, out_of_universe, universe_age, sleeve_skipped,
-    #                     public_series_gap, fx_policy
+    #                     public_series_gap, fx_policy, fx_position_unreadable, orders_unfilled,
+    #                     orders_journal_corrupt
 
 
 def check_day(row: dict, sent: list[dict], cfg: AlertConfig) -> list[Alert]:
@@ -191,8 +192,14 @@ def check_day(row: dict, sent: list[dict], cfg: AlertConfig) -> list[Alert]:
         if before > 0 and change / before < -cfg.max_loss:
             out.append(Alert("daily_loss", f"the day's loss {change:+,.2f} ({change / before:+.2%}), "
                                            f"beyond {cfg.max_loss:.2%}"))
-    bad = [s for s in sent if s.get("status") in ("rejected", "cancelled", "refused")]   # refused: a local guard
-    if bad:
+    unread = [s for s in sent if s.get("status") == "refused"
+              and str(s.get("reason", "")).startswith("fx_position_unreadable")]
+    if unread:                                  # the forex guard (spec/07 § 7.4): those orders only, not sent
+        out.append(Alert("fx_position_unreadable", f"{len(unread)} forex order(s) not sent, their position cannot be "
+                                                   "read: " + "; ".join(
+            f"{s['symbol']} {s['quantity']:+g}: {s['reason'][len('fx_position_unreadable: '):]}" for s in unread[:10])))
+    bad = [s for s in sent if s.get("status") in ("rejected", "cancelled", "refused") and s not in unread]
+    if bad:                                     # refused: a local guard
         out.append(Alert("orders_rejected", f"{len(bad)} order(s) refused by the broker: " + ", ".join(
             f"{s['symbol']} {s['quantity']:+g} {s['status']} {s.get('reason', '')}".strip() for s in bad[:10])))
     return out
@@ -457,6 +464,10 @@ class DailySession:
                 alerts.append(Alert("symbol_watch", w[len("watch: "):]))
             elif w.startswith("fx: "):              # the currency policy: a short rate not read, an exposure unexplained
                 alerts.append(Alert("fx_policy", w[len("fx: "):]))
+            elif w.startswith("unfilled: "):        # a runner's order IB reports done with nothing filled
+                alerts.append(Alert("orders_unfilled", w[len("unfilled: "):]))
+            elif w.startswith("journal_corrupt: "):  # an unreadable line of ib_orders.jsonl (spec/07 § 7.5)
+                alerts.append(Alert("orders_journal_corrupt", w[len("journal_corrupt: "):]))
         for x in alert_lines(report.borrow):        # the day's borrow data (borrow.py)
             alerts.append(Alert("short_borrow", f"{x['symbol']}: {x['status'].replace('_', ' ')} ({x['why']}); "
                                                 f"short {x['short_quantity']:,.0f}"))

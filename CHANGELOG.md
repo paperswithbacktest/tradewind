@@ -5,6 +5,20 @@ compatible API, and every such break is listed here and in `docs/migrating-from-
 
 ## Unreleased
 
+### Fixed
+
+- Live paper trading, IBKR: a forex position is read from the account's cash balance in the
+  currency when IB reports no `CASH` position for the pair (the paper account reports none).
+  Before, the runner read 0 every evening and sent the whole forex target again: the exposure
+  piled up one layer per session (1-3 Dec. 2026). The account's own currency pair (`EURUSD` on an
+  account in EUR) is read from the runner's executions, journalled in `ib_orders.jsonl`; a pair
+  held before that journal needs one `opening` line (spec/07 § 7.4).
+- The orders journal never stops a session and never reads 0 by default: a last line without its
+  line feed is read, an unreadable line is set aside with its number (alert
+  `orders_journal_corrupt`, the pair it concerns refused until a `reset` line), and a new record
+  always starts on its own line. An order IDEALPRO rejects is `done` at once and does not block its
+  pair. A currency balance under 100 USD (or `min_order_notional`) is dust: no position, no order.
+
 ### Added
 
 - Live paper trading: a sleeve's worker is stopped after `worker_timeout_minutes` (45; was a fixed
@@ -13,6 +27,13 @@ compatible API, and every such break is listed here and in `docs/migrating-from-
   meta-portfolio and of the session's command line. Each worker writes an unbuffered log per sleeve
   (`logs/workers/`) and dumps its stacks a minute before it is stopped. A SIGTERM marks the
   session `failed` and writes the report instead of leaving it `running`.
+- A guard before every forex order: an order whose position cannot be read (a balance in the
+  currency while the position reads 0, the account's own pair unknown to the journal) is refused
+  with the alert `fx_position_unreadable`; the other orders are sent.
+- `ib_orders.jsonl`: the orders sent with IB's order id, the forex executions (journalled while
+  sending, the send now waits for them), and at each start the runner's orders IB reports done
+  since, with their status and IB's reason when it gives one; one done with nothing filled raises
+  `orders_unfilled` (spec/07 § 7.5).
 
 ## 0.0.5 (Dec 2026)
 

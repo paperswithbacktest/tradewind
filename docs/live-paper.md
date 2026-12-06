@@ -182,6 +182,24 @@ USD. The IBKR account converts at the broker:
   at an average cost of `S` JPY per USD holds `-x × S` JPY, the yen actually exchanged. Its
   difference with the plan (the move between the reference close and the fill) is tolerated up
   to 3 % by the reconciliation.
+- **Where a forex position is read** (spec/07 § 7.4). IB need not report a conversion as a
+  `CASH` position: the paper account reports none, the currencies show only in its cash
+  balances. A pair IB reports is read from IB; otherwise `XXXUSD` is the cash balance in `XXX`
+  (the yen held for `JPYUSD`), for the currencies the day's books price; another currency's
+  balance is named in the report and left alone. The account's own currency pair (`EURUSD` on
+  an account in EUR) is the sum of the runner's own executions on it, kept in
+  `ib_orders.jsonl`: its EUR balance is the capital too. That journal does not see a holding of
+  the pair made before it existed or by hand; check the account and add one line,
+  `{"kind": "opening", "symbol": "EURUSD", "quantity": 20272}` (0 when the runner holds none).
+  A `reset` line, `{"kind": "reset", "symbol": "EURUSD", "quantity": 20272}`, sets the position
+  at that point whatever came before: use it after checking the account when an order's outcome
+  is unknown or the alert `orders_journal_corrupt` names a damaged line. A balance worth less
+  than 100 USD (or `min_order_notional`, when larger) is dust: no position, no order.
+  Until then its orders are refused (below).
+- **Guard.** A forex order whose position cannot be read -- a balance above the dust threshold in
+  the currency while the position read is 0, or the account's own pair unknown to the journal
+  or with an order of unknown outcome -- is not sent (`refused`, alert
+  `fx_position_unreadable`); the other orders go as usual.
 - **Never traded**, with the reason in the warnings: BRL, CLP, ISK, INR, IDR (no IDEALPRO pair:
   non-deliverable currencies), RUB (USD.RUB is listed, its trading is restricted), and any
   currency Tradewind does not know on IDEALPRO. A series quoted the other way (`USDJPY`, a
@@ -699,6 +717,9 @@ python -m tradewind.live.daily.session --meta meta.yaml --dir ~/pwb-paper --brok
 | `tracking_gap` | the cumulative gap to the backtest is above `--alert-gap` of the NAV (1 %), or the day's gap above `--alert-gap-day` (0.5 %) |
 | `daily_loss` | the day's loss is beyond `--alert-loss` of the previous NAV (3 %) |
 | `orders_rejected` | the broker refused or cancelled orders sent |
+| `fx_position_unreadable` | forex orders not sent because their position cannot be read (spec/07 § 7.4); the other orders were sent |
+| `orders_journal_corrupt` | a line of `ib_orders.jsonl` is not a JSON object: named with its number; the pair it concerns (every pair read from the journal when it names none) is refused until a `reset` line below it; the session goes on |
+| `orders_unfilled` | an order of the runner that IB reports done with nothing filled (cancelled, expired, inactive), found at the start of the session, with IB's status and reason ("not given by IB" after the gateway's nightly restart) |
 | `missed_open`, `kill_switch` | `--send` asked but nothing sent: past the open's cut-off, or `KILL` present |
 | `send_interrupted` | a send started and did not finish: check the broker's orders by hand |
 | `fills_mismatch`, `orders_working` | the reconciliation above |
@@ -778,6 +799,7 @@ daily restart and the Sunday logout.
 | `state.json` | the units, the books and the account at each close: the next day's starting point |
 | `books/DATE/SLUG.json` | each strategy's books, as its run gave them |
 | `sim_account.json` | the simulated account (`--broker sim`) |
+| `ib_orders.jsonl` | the IBKR orders journal, append-only: orders sent (with IB's order id), executions of forex orders, orders IB reports done (status, filled, reason), `opening` and `reset` lines (spec/07 § 7.4-7.5) |
 | `reports/SESSION.md`, `reports/SESSION.json` | the report of the day (`session`) |
 | `sessions/SESSION.json`, `daily.lock` | how far each session went, and the lock of the run in progress |
 

@@ -245,6 +245,84 @@ own executions only; the account's cash is not followed. That is how a catalogue
 written for `order_target_percent` of the portfolio trades 100 000 on a paper account
 that holds 1 000 000.
 
+### 7.4 Forex positions: read from the cash balances (daily runner, `IBPaperAccount`)
+
+An IDEALPRO trade is a currency conversion. An IBKR account need not report it as a `CASH`
+position: the paper account observed on 1-3 Dec. 2026 returned none (every position was a
+`STK`), and the conversions showed only in the cash balance of each currency (`CashBalance`
+by currency). A runner that reads forex positions from the positions alone sees 0 every
+evening, sends the whole target again, and the exposure piles up one layer per session. The
+rules:
+
+1. **Positions IB reports win.** A forex pair IB returns as a `CASH` position is read from it
+   (in the books' units), as before.
+2. **Otherwise, the balance of the foreign currency.** For a book symbol `XXXUSD` the
+   position is the cash balance in `XXX`, in units of `XXX`, which are the book's units. It
+   holds for an inverted pair too (`JPYUSD`, traded on `USD.JPY`): the yen held. Only the
+   currencies whose `XXXUSD` the day's books price are read this way; the balance of another
+   currency (one a sleeve stopped trading, a dividend) is named in a note and left out, since
+   no order could be priced to close it. USD is never a position. A balance worth less than
+   the **dust threshold** -- 100 USD, or the meta-portfolio's `min_order_notional` when larger
+   -- is no position (interest or fees of a few units never make an order).
+3. **The base currency's own pair** (`EURUSD` on an account in EUR) cannot be read from the
+   balance: the EUR balance is the capital too. Its position is the cumulative quantity of
+   the runner's own executions on that pair, kept in an append-only JSON-lines journal of the
+   run directory (`ib_orders.jsonl`, § 7.5): each execution once (keyed by its execution id),
+   replaced by the order's filled quantity when IB reports the order done with more, plus any
+   `opening` line the operator writes. **Limit:** a holding of that pair built before the
+   journal existed (or by hand, in TWS) is not seen. The operator checks the account and
+   writes one `opening` line (`{"kind": "opening", "symbol": "EURUSD", "quantity": q}`); until
+   the journal knows the pair, the guard below refuses its orders. A `reset` line
+   (`{"kind": "reset", "symbol": "EURUSD", "quantity": q}`, written by the operator) sets the
+   position to `q` at that point: the pair's lines above it, unreadable ones included, no longer
+   count. It is how an order of unknown outcome or a damaged line is cleared after checking
+   the account. The position is never an implicit 0: a journal line that cannot be read and
+   may concern the pair (§ 7.5) makes it unreadable.
+4. **Guard before any forex order.** Before anything is sent, for each forex order: if the
+   account holds a balance above the dust threshold in the pair's foreign currency while the
+   position read is 0 -- for the base currency's pair: while the journal knows nothing of the
+   pair, an order sent on it has no known outcome, or a line of the journal that may concern it
+   cannot be read -- the order is **refused** (`status:
+   refused`, a reason starting with `fx_position_unreadable`), the session raises the
+   `fx_position_unreadable` alert, and the other orders (stocks, the other pairs, the other
+   sleeves) are sent as usual. A refused order is not counted by the reconciliation.
+5. **Executions while sending.** A forex market order on IDEALPRO fills within seconds. The
+   send waits (up to `ack_wait`) for the executions of its forex orders, not only for their
+   acknowledgement, and journals each one, so that the next session does not depend on IB
+   still listing them after its nightly restart.
+6. The dollar exposure (spec/13) is still read off the balances by currency; a forex position
+   read from a balance is not counted twice (`fx_in_balances`).
+
+### 7.5 The orders journal; the orders done since the last session
+
+`ib_orders.jsonl` (append-only, one JSON object per line) records `sent` (the runner's id
+`twd-DATE-NNNN`, IB's order id, the book symbol, IB's symbol, the quantity), `exec` (an
+execution of a forex order, in IB's and in the book's units), `done` (an order IB reports
+done, or seen rejected or cancelled while sending: an order IDEALPRO rejects is `done` at
+once and does not block its pair), `opening` and `reset` (written by the operator). At the start of every session, read-only
+included, the account lists the runner's orders (`twd-`) done since they were sent, from two
+sources, and journals each once with its status, its filled quantity and IB's reason when IB
+gives one:
+
+* the completed orders IB still holds (`reqCompletedOrders`, and the done trades the
+  connection loaded): status, filled quantity, the text IB gave;
+* the order statuses IB replays at the connection for orders this process does not know.
+  After IB's nightly restart they are the only trace left, and the client library drops them
+  ("No order found"). They are matched to the runner's ids through the IB order ids of the
+  `sent` records. This channel carries a status and a filled quantity, no reason: the journal
+  then says `"reason": "not given by IB"`.
+
+A runner order done with nothing filled (cancelled, expired, inactive) is named in the report
+with its status and reason, under the `orders_unfilled` alert. The journal is never
+rewritten: reading it again gives the same positions.
+
+**A damaged file never stops the session.** A last line without its line feed (typed by hand)
+is read when it is a JSON object, and the next record starts on a new line. A line that is not
+a JSON object (a torn write, an edit gone wrong) is kept aside with its line number: the session
+raises `orders_journal_corrupt` naming it, the pair it names -- every pair read from the
+journal when it names none -- is unreadable (its orders refused, § 7.4) until a `reset` line
+below it, and every other line is read as usual.
+
 ## 8. Restart and resume
 
 Restarting with the same journal path resumes the session: the warm-up history comes from
@@ -372,6 +450,16 @@ of ib_async's interface (paper-only refusal, callbacks to messages, rejection fr
 `Cancelled` status, disconnection); `IBBars` never passing a forming bar and pacing its
 requests; an ib_async `Order` built from the mapping (skipped without ib_async); `import
 tradewind` does not load the live package; the example runs on `FakeIB`.
+
+`tests/test_live_fx_balances.py` (§ 7.4-7.5) runs the daily runner on a fake paper account that
+reports no `CASH` position, fills IDEALPRO orders when sent and forgets its executions and
+completed orders at a nightly restart: three sessions with a stable forex target send it once
+(the old reading sends it three times); an inverted pair read in its foreign currency; a
+balance no book prices left out; a `CASH` position winning over the balance; `EURUSD` on an
+EUR account refused until the journal knows it, then read from the journal; an order of unknown
+outcome blocking the next; the guard refusing one pair while the others and the stocks go; an
+order cancelled by IB journalled with its reason, and after the restart from the replayed
+status without one; the session's `orders_unfilled` line.
 
 ## 15. Questions for Édouard
 
