@@ -328,9 +328,25 @@ class DailySession:
             if s.slug not in errors and s.slug not in done:
                 errors[s.slug] = f"{s.slug}: interrupted ({exc.name}) before its book was written"
         stale = {k: dict(v) for k, v in (getattr(provider, "stale", {}) or {}).items()}
-        alerts = [Alert("terminated", f"{msg}; {len(done)} of {len(self.meta.sleeves)} sleeve(s) had their book, "
-                                      "nothing more was proposed or sent")]
-        return self._finish(session, None, alerts, EXIT_FAILED, "failed", errors=errors, stale=stale)
+        head = f"{msg}; {len(done)} of {len(self.meta.sleeves)} sleeve(s) had their book"
+        marker = self.marker(session)
+        phase = marker.get("phase", "")
+        if phase not in ("sending", "sent"):
+            alerts = [Alert("terminated", head + ", nothing more was proposed or sent")]
+            return self._finish(session, None, alerts, EXIT_FAILED, "failed", errors=errors, stale=stale)
+        # a send had started: say so, and keep in the marker the orders it concerned
+        if phase == "sent":
+            rows = list(marker.get("sent") or [])
+            what = f"the send had finished: {len(rows)} order(s) went to the broker"
+        else:
+            rows = list(marker.get("sending_orders") or [])
+            what = (f"a send had started and did not finish: up to {len(rows)} order(s) may be at the broker, "
+                    "check them by hand; nothing is sent again")
+        listed = ", ".join(f"{r.get('symbol')} {float(r.get('quantity', 0.0)):+g}" for r in rows[:10])
+        alerts = [Alert("terminated", f"{head}; {what}" + (f": {listed}" if listed else ""))]
+        result = self._finish(session, None, alerts, EXIT_FAILED, "failed", errors=errors, stale=stale)
+        self._mark(session, orders_sent_before_stop=rows)
+        return result
 
     def _run(self) -> SessionResult:
         margin = _dt.timedelta(minutes=self.cfg.close_margin_minutes)
@@ -473,7 +489,8 @@ class DailySession:
             return fills
 
         def place_once(orders, date):
-            self._mark(session, phase="sending", orders=len(orders))
+            self._mark(session, phase="sending", orders=len(orders),
+                       sending_orders=[{"symbol": o.symbol, "quantity": float(o.quantity)} for o in orders])
             out = place(orders, date)
             self._mark(session, phase="sent", sent=out)
             return out

@@ -190,3 +190,28 @@ def test_sigterm_marks_the_session_failed_and_writes_the_report(tmp_path):
     lock = _Lock(os.path.join(directory, "daily.lock"))   # released: the next run is not busy
     assert lock.acquire()
     lock.release()
+
+
+@pytest.mark.parametrize("phase", ["sending", "sent"])
+def test_sigterm_after_a_send_started_lists_the_orders_and_keeps_the_phase(tmp_path, phase):
+    from tradewind.live.daily.session import Terminated
+
+    meta = two_sleeves(tmp_path)
+    provider = Killed()
+    provider.done = ["one", "two"]
+    directory, session = day(tmp_path, meta, provider)
+    rows = [{"symbol": "SPY", "quantity": 5.0, "status": "acknowledged"},
+            {"symbol": "AUDUSD", "quantity": -1200.0, "status": "filled"}]
+    session._session, session._provider = SESSION, provider
+    session._mark(SESSION, phase=phase, **({"sent": rows} if phase == "sent" else
+                                           {"sending_orders": [{"symbol": r["symbol"], "quantity": r["quantity"]}
+                                                               for r in rows]}))
+    out = session._terminated(Terminated(signal.SIGTERM))
+    message = out.report["alerts"][0]["message"]
+    assert "nothing more was proposed or sent" not in message
+    assert "SPY +5" in message and "AUDUSD -1200" in message
+    assert ("did not finish" in message) == (phase == "sending")
+    with open(os.path.join(directory, "sessions", SESSION + ".json")) as fh:
+        marker = json.load(fh)
+    assert marker["phase"] == phase                    # a send that went out is never sent twice
+    assert [r["symbol"] for r in marker["orders_sent_before_stop"]] == ["SPY", "AUDUSD"]
