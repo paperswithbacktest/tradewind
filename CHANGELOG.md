@@ -3,7 +3,11 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
-## Unreleased
+## 0.0.6 (Dec 2026)
+
+Two pull requests merged on `main` since 0.0.5, both on live paper trading: #71 (a day that
+cannot hang) and #72 (IBKR forex positions read from the cash balances, the forex guard and the
+orders journal). Backtests are unchanged.
 
 ### Fixed
 
