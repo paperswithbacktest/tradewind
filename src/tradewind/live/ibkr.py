@@ -17,6 +17,7 @@ two slices, and is turned into a queued message.
 from __future__ import annotations
 
 import collections
+import contextlib
 import datetime as _dt
 import time
 
@@ -50,6 +51,7 @@ SOCKET_ERRORS = frozenset({502, 504, 1300})  # cannot connect / not connected / 
 _WORKING = frozenset({"PreSubmitted", "Submitted"})
 _PENDING = frozenset({"PendingSubmit", "ApiPending", "PendingCancel"})
 _CANCELLED = frozenset({"Cancelled", "ApiCancelled"})
+_DONE = frozenset({"Filled", "Cancelled", "ApiCancelled", "Inactive"})
 
 _EPOCH = _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc)
 
@@ -183,6 +185,9 @@ class IBAdapter:
         self._reported: set[str] = set()       # client ids with a final message already queued
         self._pending_exec: dict[str, tuple] = {}
         self._emitted_exec: set[str] = set()
+        self.order_ids: dict[str, int] = {}    # the runner's id -> IB's order id, for the orders placed here
+        self.status_seen: dict[int, dict] = {}  # every order status IB sent, by IB order id (the last one)
+        self._status_hooked = False
         self._connected = False
         self._hooked = False
         self._retry_at = 0.0
@@ -233,6 +238,7 @@ class IBAdapter:
             self.ib = lib.IB()
         if self.require_paper and self.port in LIVE_PORTS:
             raise AdapterError(f"port {self.port} is a live-trading port and require_paper is on")
+        self._hook_statuses()
         self.ib.connect(self.host, self.port, clientId=self.client_id, readonly=self.readonly,
                         account=self.account)
         accounts = list(self.ib.managedAccounts())
@@ -256,6 +262,69 @@ class IBAdapter:
         for name, handler in handlers.items():
             getattr(self.ib, name).connect(handler)
         self._hooked = True
+
+    def _hook_statuses(self) -> None:
+        """Keep every order status IB sends, before the library matches it to an order: at the
+        connection IB replays the statuses of orders done since, and after its nightly restart
+        the library knows none of them and drops them (spec/07 § 7.5). ``orderStatus`` is the
+        TWS API's own callback name; a library without it is left alone."""
+        wrapper = getattr(self.ib, "wrapper", None)
+        callback = getattr(wrapper, "orderStatus", None)
+        if self._status_hooked or callback is None:
+            return
+        seen = self.status_seen
+
+        def keep(orderId, status, filled, remaining, avgFillPrice, *rest, **kw):
+            with contextlib.suppress(TypeError, ValueError):
+                # the callback's arguments after these five: permId, parentId, lastFillPrice,
+                # clientId, whyHeld, mktCapPrice
+                seen[int(orderId)] = {"status": str(status), "filled": float(filled or 0.0),
+                                      "remaining": float(remaining or 0.0), "avg_price": float(avgFillPrice or 0.0),
+                                      "client_id": int(rest[3]) if len(rest) > 3 else None,
+                                      "why_held": str(rest[4] if len(rest) > 4 else kw.get("whyHeld", "")) or ""}
+            return callback(orderId, status, filled, remaining, avgFillPrice, *rest, **kw)
+
+        wrapper.orderStatus = keep
+        self._status_hooked = True
+
+    def done_orders(self) -> list[dict]:
+        """The orders with a reference (``orderRef``) IB reports done: the completed orders it
+        still holds (``reqCompletedOrders``) and the done trades the connection loaded. Each:
+        ``id``, ``ib_order_id``, ``ib_symbol``, ``ib_quantity`` (signed), ``filled``,
+        ``avg_price``, ``status``, ``reason`` (the texts IB attached, "" when none)."""
+        ib = self.ib
+        if ib is None or not ib.isConnected():
+            return []
+        trades = []
+        with contextlib.suppress(Exception):    # an older gateway, a read-only refusal: no list
+            self.messages.acquire()
+            trades += list(ib.reqCompletedOrders(False) or [])
+        with contextlib.suppress(Exception):
+            trades += list(ib.trades() or [])
+        out: dict[str, dict] = {}
+        for tr in trades:
+            ref = getattr(tr.order, "orderRef", "") or ""
+            status = getattr(tr.orderStatus, "status", "") or ""
+            if not ref or status not in _DONE:
+                continue
+            texts = []
+            for entry in getattr(tr, "log", ()) or ():
+                msg = (getattr(entry, "message", "") or "").strip()
+                code = int(getattr(entry, "errorCode", 0) or 0)
+                if msg and msg not in texts:
+                    texts.append(f"{msg} (code {code})" if code else msg)
+            filled = max(float(getattr(tr.orderStatus, "filled", 0.0) or 0.0),
+                         _number(getattr(tr.order, "filledQuantity", 0.0)))
+            sign = 1.0 if getattr(tr.order, "action", "BUY") == "BUY" else -1.0
+            row = {"id": ref, "ib_order_id": int(getattr(tr.order, "orderId", 0) or 0),
+                   "ib_symbol": contract_name(tr.contract),
+                   "ib_quantity": sign * float(getattr(tr.order, "totalQuantity", 0.0) or 0.0),
+                   "filled": filled, "avg_price": float(getattr(tr.orderStatus, "avgFillPrice", 0.0) or 0.0),
+                   "status": status, "reason": "; ".join(texts)}
+            old = out.get(ref)
+            if old is None or (row["reason"] and not old["reason"]) or row["filled"] > old["filled"]:
+                out[ref] = row
+        return list(out.values())
 
     def disconnect(self) -> None:
         self._connected = False
@@ -288,7 +357,10 @@ class IBAdapter:
         self._tif[request.client_id] = request.tif
         order = self._lib().Order(**ib_order_fields(request, self.account))
         self.messages.acquire()
-        self.ib.placeOrder(contract, order)
+        trade = self.ib.placeOrder(contract, order)
+        oid = getattr(getattr(trade, "order", None), "orderId", None) or getattr(order, "orderId", 0)
+        with contextlib.suppress(TypeError, ValueError):
+            self.order_ids[request.client_id] = int(oid or 0)
 
     def cancel(self, client_id: str) -> None:
         self._cancel_asked.add(client_id)
@@ -508,6 +580,15 @@ class IBAdapter:
         self._attempt = 0
         self._queue.append(Connection(True, "reconnected", 0, self.now()))
         self._queue.append(self.snapshot(full_sync=True))
+
+
+def _number(v) -> float:
+    """A quantity IB may send as a Decimal, a string or an unset sentinel (a huge number)."""
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return 0.0
+    return x if 0.0 <= x < 1e15 else 0.0
 
 
 def _nan(v) -> bool:

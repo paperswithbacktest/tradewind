@@ -43,6 +43,7 @@ from ..kraken import DEFAULT_TAKER_FEE, NON_TRADABLE_SUFFIXES, KrakenAdapter, ca
 from ..messages import Ack, Canceled, Execution, OrderRequest, Rejected
 from .aggregate import ProposedOrder
 from .instruments import fx_pair, ibkr_fx_commission, is_index
+from .orders_journal import OrdersJournal
 
 
 def ibkr_tiered_commission(quantity: float, price: float) -> float:
@@ -262,10 +263,12 @@ class IBPaperAccount:
     #: currency's cash balance at IBKR (CashBalance); to check with one paper order before a
     #: hedge is ever sent
     hedge_in_base_cash = True
+    #: a balance under one unit of a currency is no holding (the guard of spec/07 § 7.4)
+    FX_DUST = 1.0
 
     def __init__(self, host: str = "127.0.0.1", port: int = 7497, client_id: int = 31, *, account: str = "",
                  send: bool = False, ack_wait: float = 15.0, base_fx: float | None = None,
-                 adapter: IBAdapter | None = None):
+                 adapter: IBAdapter | None = None, journal: str | OrdersJournal | None = None):
         if int(port) not in PAPER_PORTS:
             raise AdapterError(f"port {port} is not a paper port {sorted(PAPER_PORTS)}: this runner trades "
                                f"paper accounts only")
@@ -284,6 +287,56 @@ class IBPaperAccount:
             raise AdapterError(f"connected account {acct!r} is not a single paper account (DU...); "
                                f"pass account='DU...'")
         self.account = acct
+        # the orders journal (spec/07 § 7.5): a path, a journal, or None (in memory)
+        self.journal = journal if isinstance(journal, OrdersJournal) else OrdersJournal(journal)
+        self.notes: list[str] = []              # the day's lines for the report (done orders, balances left out)
+        self._fx_read: dict[str, str] = {}      # forex symbol -> where its position was read
+        self._read: Snapshot | None = None      # the last snapshot (the guard reads it)
+        self.sync_done_orders()
+
+    # -- the orders done since the last session (spec/07 § 7.5) -----------------------------------------
+    def sync_done_orders(self) -> list[dict]:
+        """Journal, once each, the runner's orders (``twd-``) IB reports done: its completed
+        orders, and the statuses it replayed at the connection for orders this process does
+        not know (matched through the ``sent`` records). An order done with nothing filled is
+        added to ``notes`` as ``unfilled: ...``. Never raises: a reading that fails is a note."""
+        try:
+            return self._sync_done_orders()
+        except Exception as exc:  # noqa: BLE001 - a report line, never a reason to fail the day
+            self.notes.append(f"broker: the orders done since the last session could not be read: {exc!r}")
+            return []
+
+    def _sync_done_orders(self) -> list[dict]:
+        j = self.journal
+        known = j.done_ids()
+        sent_ids = j.sent()
+        by_ib = j.sent_by_ib_id()
+        rows: dict[str, dict] = {}
+        for row in self.adapter.done_orders():
+            if row["id"].startswith("twd-"):
+                rows[row["id"]] = dict(row, source="completed orders")
+        for oid, st in sorted(getattr(self.adapter, "status_seen", {}).items()):
+            sent = by_ib.get(oid)
+            if sent is None or sent["id"] in rows or st.get("status") not in ("Filled", "Cancelled", "ApiCancelled",
+                                                                                "Inactive"):
+                continue
+            rows[sent["id"]] = {"id": sent["id"], "ib_order_id": oid, "ib_symbol": sent.get("ib_symbol", ""),
+                                "ib_quantity": float(sent.get("ib_quantity", 0.0)), "filled": st["filled"],
+                                "avg_price": st["avg_price"], "status": st["status"], "reason": "",
+                                "source": "status replayed at the connection"}
+        new = []
+        for ref, row in sorted(rows.items()):
+            if ref in known:
+                continue
+            sent = sent_ids.get(ref, {})
+            symbol = sent.get("symbol") or self._book_symbol(row["ib_symbol"], ())
+            reason = row["reason"] or "not given by IB"
+            rec = j.append(dict(row, kind="done", symbol=symbol, reason=reason))
+            new.append(rec)
+            if not row["filled"]:
+                self.notes.append(f"unfilled: {ref} {symbol} {row['ib_quantity']:+g} {row['status']} "
+                                  f"(IB order {row['ib_order_id']}; reason: {reason}; {row['source']})")
+        return new
 
     # -- the account's currency -----------------------------------------------------------------------
     def currency_info(self) -> dict:
@@ -333,11 +386,24 @@ class IBPaperAccount:
             return name, quantity, price
         return name, pair.book_quantity(quantity, price), pair.book_price(price)
 
+    def _journal_exec(self, e: Execution, known=()) -> None:
+        """An execution of a runner's forex order, journalled once (spec/07 § 7.4)."""
+        if not str(e.client_id).startswith("twd-") or "." not in e.symbol or fx_pair(e.symbol) is None:
+            return
+        if str(e.exec_id) in self.journal.exec_ids():
+            return
+        sym, q, px = self._to_book(e.symbol, float(e.quantity), float(e.price), known)
+        self.journal.append({"kind": "exec", "id": e.client_id, "exec_id": str(e.exec_id), "symbol": sym,
+                             "ib_symbol": e.symbol, "ib_quantity": float(e.quantity), "ib_price": float(e.price),
+                             "quantity": q, "price": px})
+
     def settle(self, date: str, opens: dict[str, float], closes: dict[str, float]) -> list[Fill]:
+        self.sync_done_orders()
         snap = self.adapter.snapshot(full_sync=True)
         known = set(opens) | set(closes)
         fills = []
         for e in snap.executions:
+            self._journal_exec(e, known)
             sym, q, px = self._to_book(e.symbol, float(e.quantity), float(e.price), known)
             ref = opens.get(sym, px)
             fills.append(Fill(sym, q, px, float(ref), float(e.commission), e.client_id))
@@ -370,6 +436,7 @@ class IBPaperAccount:
                 continue
             name, bq, _px = self._to_book(s, q, avg, known)
             positions[name] = positions.get(name, 0.0) + bq
+        positions = self._fx_from_balances(positions, known)
         working = []
         for o in snap.open_orders:
             rest = o.quantity - math.copysign(o.filled, o.quantity)
@@ -389,15 +456,91 @@ class IBPaperAccount:
         fx_rates["USD"] = 1.0
         values = {s: q * float((closes or {})[s]) for s, q in positions.items()
                   if fx_pair(s) is None and (closes or {}).get(s)}
-        return Snapshot(cash=float(snap.cash), nav=float(snap.net_liquidation), positions=positions,
-                        fills=list(getattr(self, "_fills", [])), open_orders=working,
-                        account=self.account, currency=snap.currency, base_currency=ad.base_currency,
-                        fx_rate=rate, nav_base=(ad.nav_base if ad.nav_base is not None
-                                                else float(snap.net_liquidation) / rate),
-                        base_cash=float(ad.base_cash or 0.0) if ad.base_currency != ad.currency else 0.0,
-                        balances=dict(getattr(ad, "balances", None) or {}),
-                        accrued=dict(getattr(ad, "accrued", None) or {}), fx_rates=fx_rates, values=values,
-                        fx_in_balances=True)
+        out = Snapshot(cash=float(snap.cash), nav=float(snap.net_liquidation), positions=positions,
+                       fills=list(getattr(self, "_fills", [])), open_orders=working,
+                       account=self.account, currency=snap.currency, base_currency=ad.base_currency,
+                       fx_rate=rate, nav_base=(ad.nav_base if ad.nav_base is not None
+                                               else float(snap.net_liquidation) / rate),
+                       base_cash=float(ad.base_cash or 0.0) if ad.base_currency != ad.currency else 0.0,
+                       balances=dict(getattr(ad, "balances", None) or {}),
+                       accrued=dict(getattr(ad, "accrued", None) or {}), fx_rates=fx_rates, values=values,
+                       fx_in_balances=True)
+        self._read = out
+        return out
+
+    def _fx_from_balances(self, positions: dict[str, float], known) -> dict[str, float]:
+        """The forex positions IB did not report, read as spec/07 § 7.4 says: a pair's foreign
+        currency balance, the base currency's own pair from the orders journal. ``known``: the
+        symbols the day's books price."""
+        ad = self.adapter
+        base = str(getattr(ad, "base_currency", "USD") or "USD").upper()
+        balances = dict(getattr(ad, "balances", None) or {})
+        read: dict[str, str] = {}
+        by_currency: dict[str, str] = {}
+        for name in positions:
+            p = fx_pair(name)
+            if p is not None:
+                read[name] = "IB position"
+                by_currency[p.currency] = name
+        books: dict[str, str] = {}                  # currency -> the books' XXXUSD for it
+        for name in sorted(known):
+            p = fx_pair(name)
+            if p is not None and p.usd_quoted:
+                books.setdefault(p.currency, name)
+        for cur, units in sorted(balances.items()):
+            cur = cur.upper()
+            if cur in ("USD", base) or cur in by_currency or abs(float(units)) < self.FX_DUST:
+                continue
+            name = books.get(cur)
+            if name is None:
+                self.notes.append(f"broker: {cur} {float(units):+,.2f} held, no book prices {cur}USD: left out of the "
+                                  f"positions (no order could close it)")
+                continue
+            positions[name] = float(units)
+            read[name] = f"{cur} cash balance"
+        name = books.get(base)
+        if name is not None and base not in by_currency:
+            view = self.journal.fx_position(name)
+            if view.known:
+                if view.quantity:
+                    positions[name] = view.quantity
+                read[name] = "orders journal" + (f" (unresolved: {', '.join(view.unresolved)})"
+                                                 if view.unresolved else "")
+        self._fx_read = read
+        other = sorted(f"{n} ({how})" for n, how in read.items() if how != "IB position")
+        if other:
+            self.notes.append("broker: forex positions IB does not report, read from: " + ", ".join(other))
+        return positions
+
+    def fx_unreadable(self, symbol: str) -> str:
+        """Why the position of the forex ``symbol`` cannot be trusted (the guard of spec/07
+        § 7.4), or "" when it can. Reads the account when it has not been read yet."""
+        pair = fx_pair(symbol)
+        if pair is None:
+            return ""
+        if self._read is None:
+            self.snapshot({symbol: 1.0})
+        snap = self._read
+        cur = pair.currency
+        base = str(getattr(self.adapter, "base_currency", "USD") or "USD").upper()
+        balance = float((snap.balances if snap is not None else {}).get(cur, 0.0) or 0.0)
+        held = float((snap.positions if snap is not None else {}).get(symbol, 0.0) or 0.0)
+        if self._fx_read.get(symbol) == "IB position":
+            return ""
+        if cur == base:
+            view = self.journal.fx_position(symbol)
+            if not view.known:
+                return (f"fx_position_unreadable: {symbol} is the account's base currency pair ({cur}); IB reports "
+                        f"no position for it and its {cur} balance is the capital too; the orders journal has no "
+                        f"record of it (write an 'opening' line after checking the account)")
+            if view.unresolved:
+                return (f"fx_position_unreadable: {symbol}: order(s) {', '.join(view.unresolved)} sent with no known "
+                        f"outcome; check them at the broker")
+            return ""
+        if abs(balance) >= self.FX_DUST and abs(held) < 1e-9:
+            return (f"fx_position_unreadable: the account holds {balance:+,.2f} {cur} but the position read for "
+                    f"{symbol} is 0")
+        return ""
 
     def request(self, client_id: str, order: ProposedOrder) -> OrderRequest:
         """The IB order of a proposed order: a stock market-on-open, a forex pair on IDEALPRO in
@@ -431,33 +574,59 @@ class IBPaperAccount:
         for i, o in enumerate(orders, 1):
             cid = f"twd-{stamp}-{i:04d}"
             requests[cid] = (o, self.request(cid, o))      # every order is mapped before any is sent
-        ids, skipped = {}, []
+        ids, skipped, refused = {}, [], []
+        fx_whole: dict[str, float] = {}                    # a forex order's quantity in IB's units
         for cid, (o, req) in requests.items():
             if not req.quantity:                           # a forex order under one unit of the base
                 skipped.append({"id": cid, "symbol": o.symbol, "quantity": o.quantity, "status": "skipped",
                                 "reason": f"under one unit of {req.symbol}"})
                 continue
+            why = self.fx_unreadable(o.symbol)             # the guard (spec/07 § 7.4): this order only
+            if why:
+                refused.append({"id": cid, "symbol": o.symbol, "quantity": o.quantity, "status": "refused",
+                                "reason": why})
+                continue
             ids[cid] = o
             self.adapter.place(req)
+            if fx_pair(o.symbol) is not None:
+                fx_whole[cid] = float(req.quantity)
+            self.journal.append({"kind": "sent", "id": cid, "date": date, "symbol": o.symbol, "ib_symbol": req.symbol,
+                                 "ib_order_id": int(getattr(self.adapter, "order_ids", {}).get(cid, 0) or 0),
+                                 "ib_quantity": float(req.quantity), "quantity": float(o.quantity),
+                                 "price": float(o.price), "order_type": req.order_type, "tif": req.tif})
         status = {cid: "sent" for cid in ids}
         reasons: dict[str, str] = {}
+        fx_filled = dict.fromkeys(fx_whole, 0.0)
+
+        def waiting() -> bool:
+            # an acknowledgement for every order, and the executions of the forex orders
+            # (IDEALPRO fills when sent): the next session must not depend on IB still listing them
+            return any(v == "sent" for v in status.values()) or any(
+                status[c] not in ("rejected", "cancelled") and abs(fx_filled[c]) + 0.5 < abs(q)
+                for c, q in fx_whole.items())
+
         deadline = time.monotonic() + self.ack_wait
-        while time.monotonic() < deadline and any(v == "sent" for v in status.values()):
+        while time.monotonic() < deadline and waiting():
             self.adapter.idle(0.5)
             for m in self.adapter.drain():
+                if isinstance(m, Execution):
+                    self._journal_exec(m)
                 cid = getattr(m, "client_id", "")
                 if cid not in status:
                     continue
                 if isinstance(m, Ack):
-                    status[cid] = "acknowledged"
+                    if status[cid] == "sent":
+                        status[cid] = "acknowledged"
                 elif isinstance(m, Rejected):
                     status[cid], reasons[cid] = "rejected", m.reason
                 elif isinstance(m, Canceled):
                     status[cid], reasons[cid] = "cancelled", m.reason
                 elif isinstance(m, Execution):
                     status[cid] = "filled"
+                    if cid in fx_filled:
+                        fx_filled[cid] += float(m.quantity)
         return [{"id": cid, "symbol": o.symbol, "quantity": o.quantity, "status": status[cid],
-                 "reason": reasons.get(cid, "")} for cid, o in ids.items()] + skipped
+                 "reason": reasons.get(cid, "")} for cid, o in ids.items()] + skipped + refused
 
     def close(self) -> None:
         self.adapter.disconnect()
