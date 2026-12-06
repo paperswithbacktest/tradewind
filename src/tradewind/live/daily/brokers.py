@@ -263,8 +263,9 @@ class IBPaperAccount:
     #: currency's cash balance at IBKR (CashBalance); to check with one paper order before a
     #: hedge is ever sent
     hedge_in_base_cash = True
-    #: a balance under one unit of a currency is no holding (the guard of spec/07 § 7.4)
-    FX_DUST = 1.0
+    #: a currency balance worth less than this (USD) is no holding: interest or fees of a few
+    #: units never make an order (spec/07 § 7.4); raised to ``min_order_notional`` (``set_fx_dust``)
+    FX_DUST_USD = 100.0
 
     def __init__(self, host: str = "127.0.0.1", port: int = 7497, client_id: int = 31, *, account: str = "",
                  send: bool = False, ack_wait: float = 15.0, base_fx: float | None = None,
@@ -292,7 +293,32 @@ class IBPaperAccount:
         self.notes: list[str] = []              # the day's lines for the report (done orders, balances left out)
         self._fx_read: dict[str, str] = {}      # forex symbol -> where its position was read
         self._read: Snapshot | None = None      # the last snapshot (the guard reads it)
+        self.fx_dust_usd = self.FX_DUST_USD
+        for bad in self.journal.corrupt:
+            what = bad["symbol"] or "every pair read from the journal"
+            self.notes.append(f"journal_corrupt: {self.journal.path or 'orders journal'} line {bad['line']} is not a "
+                              f"JSON object ({bad['text'][:60]!r}): {what} cannot be read, its orders are refused "
+                              f"until a 'reset' line below it")
         self.sync_done_orders()
+
+    def set_fx_dust(self, min_order_notional: float) -> None:
+        """The dust threshold (USD): ``FX_DUST_USD`` or the meta-portfolio's ``min_order_notional``,
+        whichever is larger."""
+        self.fx_dust_usd = max(self.FX_DUST_USD, float(min_order_notional or 0.0))
+
+    def _usd_per(self) -> dict[str, float]:
+        """USD per unit of each currency, from IB's rates (base units per unit)."""
+        ad = self.adapter
+        rate = float(ad.fx_used) if ad.base_currency != ad.currency else 1.0
+        out = {cur: r * rate for cur, r in (getattr(ad, "currency_rates", None) or {}).items()}
+        out.setdefault(ad.base_currency, rate)
+        out["USD"] = 1.0
+        return out
+
+    def _dust(self, cur: str, units: float, usd_per: dict[str, float]) -> bool:
+        """A balance worth less than ``fx_dust_usd`` (a currency without a rate is never dust)."""
+        r = usd_per.get(cur)
+        return r is not None and r > 0 and abs(float(units)) * r < self.fx_dust_usd
 
     # -- the orders done since the last session (spec/07 § 7.5) -----------------------------------------
     def sync_done_orders(self) -> list[dict]:
@@ -386,6 +412,17 @@ class IBPaperAccount:
             return name, quantity, price
         return name, pair.book_quantity(quantity, price), pair.book_price(price)
 
+    def _journal_over(self, cid: str, order: ProposedOrder, status: str, reason: str, filled: float) -> None:
+        """An order seen rejected or cancelled while sending: ``done`` at once in the journal
+        (its outcome is known; the base pair is not blocked by it)."""
+        if cid in self.journal.done_ids():
+            return
+        sent = self.journal.sent().get(cid, {})
+        self.journal.append({"kind": "done", "id": cid, "symbol": order.symbol, "ib_symbol": sent.get("ib_symbol", ""),
+                             "ib_order_id": sent.get("ib_order_id", 0), "ib_quantity": sent.get("ib_quantity", 0.0),
+                             "filled": filled, "avg_price": 0.0, "status": status, "reason": reason or "not given by IB",
+                             "source": "status seen while sending"})
+
     def _journal_exec(self, e: Execution, known=()) -> None:
         """An execution of a runner's forex order, journalled once (spec/07 § 7.4)."""
         if not str(e.client_id).startswith("twd-") or "." not in e.symbol or fx_pair(e.symbol) is None:
@@ -451,9 +488,7 @@ class IBPaperAccount:
         # the items by currency: IB's cash balances and accrued interest per currency, its
         # rates (base units per unit) turned into USD per unit; the positions other than forex
         # (whose pairs are the cash balances) valued at the closes given
-        fx_rates = {cur: r * rate for cur, r in (getattr(ad, "currency_rates", None) or {}).items()}
-        fx_rates.setdefault(ad.base_currency, rate)
-        fx_rates["USD"] = 1.0
+        fx_rates = self._usd_per()
         values = {s: q * float((closes or {})[s]) for s, q in positions.items()
                   if fx_pair(s) is None and (closes or {}).get(s)}
         out = Snapshot(cash=float(snap.cash), nav=float(snap.net_liquidation), positions=positions,
@@ -475,6 +510,7 @@ class IBPaperAccount:
         ad = self.adapter
         base = str(getattr(ad, "base_currency", "USD") or "USD").upper()
         balances = dict(getattr(ad, "balances", None) or {})
+        usd_per = self._usd_per()
         read: dict[str, str] = {}
         by_currency: dict[str, str] = {}
         for name in positions:
@@ -489,7 +525,12 @@ class IBPaperAccount:
                 books.setdefault(p.currency, name)
         for cur, units in sorted(balances.items()):
             cur = cur.upper()
-            if cur in ("USD", base) or cur in by_currency or abs(float(units)) < self.FX_DUST:
+            if cur in ("USD", base) or cur in by_currency or not float(units):
+                continue
+            if self._dust(cur, units, usd_per):
+                if cur in books:
+                    self.notes.append(f"broker: {cur} {float(units):+,.2f} held, under {self.fx_dust_usd:,.0f} USD: "
+                                      f"dust, not a position")
                 continue
             name = books.get(cur)
             if name is None:
@@ -501,7 +542,9 @@ class IBPaperAccount:
         name = books.get(base)
         if name is not None and base not in by_currency:
             view = self.journal.fx_position(name)
-            if view.known:
+            if view.corrupt:                        # never an implicit 0: unreadable, its orders refused
+                read[name] = f"orders journal, unreadable (line(s) {', '.join(map(str, view.corrupt))})"
+            elif view.known:
                 if view.quantity:
                     positions[name] = view.quantity
                 read[name] = "orders journal" + (f" (unresolved: {', '.join(view.unresolved)})"
@@ -529,15 +572,19 @@ class IBPaperAccount:
             return ""
         if cur == base:
             view = self.journal.fx_position(symbol)
+            if view.corrupt:
+                return (f"fx_position_unreadable: {symbol}: the orders journal has unreadable line(s) "
+                        f"{', '.join(map(str, view.corrupt))}; fix them or write a 'reset' line below them")
             if not view.known:
                 return (f"fx_position_unreadable: {symbol} is the account's base currency pair ({cur}); IB reports "
                         f"no position for it and its {cur} balance is the capital too; the orders journal has no "
-                        f"record of it (write an 'opening' line after checking the account)")
+                        f"record of it (write an 'opening' or 'reset' line after checking the account)")
             if view.unresolved:
                 return (f"fx_position_unreadable: {symbol}: order(s) {', '.join(view.unresolved)} sent with no known "
-                        f"outcome; check them at the broker")
+                        f"outcome; check them at the broker (then a 'reset' line)")
             return ""
-        if abs(balance) >= self.FX_DUST and abs(held) < 1e-9:
+        if balance and not self._dust(cur, balance, snap.fx_rates if snap is not None else {}) \
+                and abs(held) < 1e-9:
             return (f"fx_position_unreadable: the account holds {balance:+,.2f} {cur} but the position read for "
                     f"{symbol} is 0")
         return ""
@@ -619,8 +666,10 @@ class IBPaperAccount:
                         status[cid] = "acknowledged"
                 elif isinstance(m, Rejected):
                     status[cid], reasons[cid] = "rejected", m.reason
+                    self._journal_over(cid, ids[cid], "Rejected", m.reason, 0.0)
                 elif isinstance(m, Canceled):
                     status[cid], reasons[cid] = "cancelled", m.reason
+                    self._journal_over(cid, ids[cid], "Cancelled", m.reason, abs(fx_filled.get(cid, 0.0)))
                 elif isinstance(m, Execution):
                     status[cid] = "filled"
                     if cid in fx_filled:

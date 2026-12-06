@@ -708,6 +708,8 @@ class DailyRunner:
                                        f"base currency is USD or the account's (spec/13)")
         if policy.active:
             opens, closes = self._pair_prices(policy, fx, day, books, opens, closes)
+        if hasattr(self.account, "set_fx_dust"):
+            self.account.set_fx_dust(meta.min_order_notional)
         fills = self.account.settle(day, opens, closes)
         snap = self.account.snapshot(closes)
         notes = getattr(self.account, "notes", None)

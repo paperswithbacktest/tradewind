@@ -13,6 +13,11 @@ compatible API, and every such break is listed here and in `docs/migrating-from-
   piled up one layer per session (1-3 Dec. 2026). The account's own currency pair (`EURUSD` on an
   account in EUR) is read from the runner's executions, journalled in `ib_orders.jsonl`; a pair
   held before that journal needs one `opening` line (spec/07 § 7.4).
+- The orders journal never stops a session and never reads 0 by default: a last line without its
+  line feed is read, an unreadable line is set aside with its number (alert
+  `orders_journal_corrupt`, the pair it concerns refused until a `reset` line), and a new record
+  always starts on its own line. An order IDEALPRO rejects is `done` at once and does not block its
+  pair. A currency balance under 100 USD (or `min_order_notional`) is dust: no position, no order.
 
 ### Added
 

@@ -261,7 +261,9 @@ rules:
    holds for an inverted pair too (`JPYUSD`, traded on `USD.JPY`): the yen held. Only the
    currencies whose `XXXUSD` the day's books price are read this way; the balance of another
    currency (one a sleeve stopped trading, a dividend) is named in a note and left out, since
-   no order could be priced to close it. USD is never a position.
+   no order could be priced to close it. USD is never a position. A balance worth less than
+   the **dust threshold** -- 100 USD, or the meta-portfolio's `min_order_notional` when larger
+   -- is no position (interest or fees of a few units never make an order).
 3. **The base currency's own pair** (`EURUSD` on an account in EUR) cannot be read from the
    balance: the EUR balance is the capital too. Its position is the cumulative quantity of
    the runner's own executions on that pair, kept in an append-only JSON-lines journal of the
@@ -270,11 +272,17 @@ rules:
    `opening` line the operator writes. **Limit:** a holding of that pair built before the
    journal existed (or by hand, in TWS) is not seen. The operator checks the account and
    writes one `opening` line (`{"kind": "opening", "symbol": "EURUSD", "quantity": q}`); until
-   the journal knows the pair, the guard below refuses its orders.
+   the journal knows the pair, the guard below refuses its orders. A `reset` line
+   (`{"kind": "reset", "symbol": "EURUSD", "quantity": q}`, written by the operator) sets the
+   position to `q` at that point: the pair's lines above it, unreadable ones included, no longer
+   count. It is how an order of unknown outcome or a damaged line is cleared after checking
+   the account. The position is never an implicit 0: a journal line that cannot be read and
+   may concern the pair (§ 7.5) makes it unreadable.
 4. **Guard before any forex order.** Before anything is sent, for each forex order: if the
-   account holds a balance of one unit or more in the pair's foreign currency while the
+   account holds a balance above the dust threshold in the pair's foreign currency while the
    position read is 0 -- for the base currency's pair: while the journal knows nothing of the
-   pair, or an order sent on it has no known outcome -- the order is **refused** (`status:
+   pair, an order sent on it has no known outcome, or a line of the journal that may concern it
+   cannot be read -- the order is **refused** (`status:
    refused`, a reason starting with `fx_position_unreadable`), the session raises the
    `fx_position_unreadable` alert, and the other orders (stocks, the other pairs, the other
    sleeves) are sent as usual. A refused order is not counted by the reconciliation.
@@ -290,7 +298,8 @@ rules:
 `ib_orders.jsonl` (append-only, one JSON object per line) records `sent` (the runner's id
 `twd-DATE-NNNN`, IB's order id, the book symbol, IB's symbol, the quantity), `exec` (an
 execution of a forex order, in IB's and in the book's units), `done` (an order IB reports
-done) and `opening` (written by the operator). At the start of every session, read-only
+done, or seen rejected or cancelled while sending: an order IDEALPRO rejects is `done` at
+once and does not block its pair), `opening` and `reset` (written by the operator). At the start of every session, read-only
 included, the account lists the runner's orders (`twd-`) done since they were sent, from two
 sources, and journals each once with its status, its filled quantity and IB's reason when IB
 gives one:
@@ -306,6 +315,13 @@ gives one:
 A runner order done with nothing filled (cancelled, expired, inactive) is named in the report
 with its status and reason, under the `orders_unfilled` alert. The journal is never
 rewritten: reading it again gives the same positions.
+
+**A damaged file never stops the session.** A last line without its line feed (typed by hand)
+is read when it is a JSON object, and the next record starts on a new line. A line that is not
+a JSON object (a torn write, an edit gone wrong) is kept aside with its line number: the session
+raises `orders_journal_corrupt` naming it, the pair it names -- every pair read from the
+journal when it names none -- is unreadable (its orders refused, § 7.4) until a `reset` line
+below it, and every other line is read as usual.
 
 ## 8. Restart and resume
 

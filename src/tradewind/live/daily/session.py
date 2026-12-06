@@ -171,7 +171,8 @@ class Alert:
     message: str        # orders_rejected, missed_open, send_interrupted, kill_switch,
     #                     fills_mismatch, orders_working, notify_failed, symbol_watch, short_borrow,
     #                     stale_symbol, out_of_universe, universe_age, sleeve_skipped,
-    #                     public_series_gap, fx_policy, fx_position_unreadable, orders_unfilled
+    #                     public_series_gap, fx_policy, fx_position_unreadable, orders_unfilled,
+    #                     orders_journal_corrupt
 
 
 def check_day(row: dict, sent: list[dict], cfg: AlertConfig) -> list[Alert]:
@@ -449,6 +450,8 @@ class DailySession:
                 alerts.append(Alert("fx_policy", w[len("fx: "):]))
             elif w.startswith("unfilled: "):        # a runner's order IB reports done with nothing filled
                 alerts.append(Alert("orders_unfilled", w[len("unfilled: "):]))
+            elif w.startswith("journal_corrupt: "):  # an unreadable line of ib_orders.jsonl (spec/07 § 7.5)
+                alerts.append(Alert("orders_journal_corrupt", w[len("journal_corrupt: "):]))
         for x in alert_lines(report.borrow):        # the day's borrow data (borrow.py)
             alerts.append(Alert("short_borrow", f"{x['symbol']}: {x['status'].replace('_', ' ')} ({x['why']}); "
                                                 f"short {x['short_quantity']:,.0f}"))

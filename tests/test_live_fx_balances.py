@@ -54,6 +54,7 @@ class _Broker:
         self.replay: list = []            # statuses replayed at the next connection
         self.cancel_stocks: dict[str, str] = {}   # stock -> the text IB gives when it cancels it
         self.placed: list = []
+        self.reject_cash = ""                     # a text: IDEALPRO rejects every forex order with it
 
     def restart(self):
         """The gateway's nightly restart: executions and completed orders are forgotten."""
@@ -132,6 +133,12 @@ class _PaperIB:
         q = sign * order.totalQuantity
         status = ns(status="Submitted", filled=0.0, avgFillPrice=0.0)
         trade = ns(contract=contract, order=order, orderStatus=status, log=[])
+        if contract.secType == "CASH" and b.reject_cash:      # IDEALPRO refuses it before any ack
+            status.status = "Cancelled"
+            trade.log.append(ns(message=b.reject_cash, errorCode=201))
+            self.orderStatusEvent.emit(trade)
+            b.replay.append({"orderId": oid, "status": "Cancelled", "filled": 0.0, "avg": 0.0})
+            return trade
         self.orderStatusEvent.emit(trade)                       # acknowledged
         if contract.secType == "CASH":                          # IDEALPRO: filled when sent
             base, quote = contract.symbol, contract.currency
@@ -183,16 +190,16 @@ class _Fixed:
         return {"fx": {d: _books(self.target, d) for d in DAYS if as_of is None or d <= as_of}}
 
 
-def _meta():
+def _meta(**kw):
     # the capital of the sleeve is its book's NAV: the units are 1, the target is the book's
-    return MetaPortfolio([Sleeve("fx", 1.0)], capital=100_000.0, capital_currency="USD", lot=1.0)
+    return MetaPortfolio([Sleeve("fx", 1.0)], capital=100_000.0, capital_currency="USD", lot=1.0, **kw)
 
 
-def _session(broker, run_dir, day, target, journal):
+def _session(broker, run_dir, day, target, journal, **meta):
     """One evening: the gateway restarted since the last one, a new connection, the day run and sent."""
     account = _account(broker, journal)
     try:
-        runner = DailyRunner(_meta(), _Fixed(target), account, str(run_dir), today=day, log=lambda *a: None)
+        runner = DailyRunner(_meta(**meta), _Fixed(target), account, str(run_dir), today=day, log=lambda *a: None)
         return runner.run_day(day, send=True)
     finally:
         account.close()
@@ -378,3 +385,106 @@ def test_the_session_raises_orders_unfilled_from_the_accounts_note(tmp_path):
     broker.restart()
     report = _session(broker, run, DAYS[1], target, journal)
     assert any(w.startswith("unfilled: twd-20261201-0001 T +50 Cancelled") for w in report.warnings)
+
+
+# -- 5. the journal's file: a last line without its line feed, an unreadable line ------------------------------
+def test_a_last_line_without_its_line_feed_is_read_and_the_next_record_starts_a_new_line(tmp_path):
+    path = tmp_path / "ib_orders.jsonl"
+    path.write_text('{"kind": "opening", "symbol": "EURUSD", "quantity": 20272}')   # typed by hand, no \n
+    j = OrdersJournal(str(path))
+    assert j.corrupt == [] and j.fx_position("EURUSD").quantity == 20_272.0
+    j.append({"kind": "opening", "symbol": "EURUSD", "quantity": 1.0})
+    lines = path.read_text().splitlines()
+    assert len(lines) == 2 and all(json.loads(x)["kind"] == "opening" for x in lines)
+    assert OrdersJournal(str(path)).fx_position("EURUSD").quantity == 20_273.0
+
+
+def test_a_truncated_line_is_isolated_alerted_and_refuses_the_pair_until_a_reset(tmp_path):
+    from tradewind.live.daily.session import Alert  # noqa: F401 - the alert is raised by the session's mapping
+
+    path = tmp_path / "ib_orders.jsonl"
+    path.write_text('{"kind": "opening", "symbol": "EURUSD", "quantity": 0}\n'
+                    '{"kind": "exec", "id": "twd-20261201-0001", "symbol": "EURUSD", "quan')   # a torn write
+    broker = _Broker(base="EUR")
+    account = _account(broker, str(path))                   # the session starts: no exception
+    note = [n for n in account.notes if n.startswith("journal_corrupt: ")]
+    assert len(note) == 1 and "line 2" in note[0] and "EURUSD cannot be read" in note[0]
+    out = account.place([ProposedOrder("EURUSD", 20_272.0, 1.16, 0.0, 20_272.0, 20_272.0),
+                         ProposedOrder("AUDUSD", 1_000.0, 0.66, 0.0, 1_000.0, 1_000.0)], "2026-12-07")
+    status = {r["symbol"]: r for r in out}
+    assert status["EURUSD"]["status"] == "refused" and "unreadable line(s) 2" in status["EURUSD"]["reason"]
+    assert status["AUDUSD"]["status"] == "filled"           # the other pair is sent
+    # the appends after the torn line start on their own line: the torn one stays line 2, isolated
+    j = OrdersJournal(str(path))
+    assert [c["line"] for c in j.corrupt] == [2] and len(j.of_kind("sent")) == 1
+    # the operator checks the account and writes a reset: the pair is read again
+    j.append({"kind": "reset", "symbol": "EURUSD", "quantity": 0.0})
+    view = OrdersJournal(str(path)).fx_position("EURUSD")
+    assert view.corrupt == [] and view.known and view.quantity == 0.0
+    # the session turns the note into the alert orders_journal_corrupt
+    run = tmp_path / "run"
+    bad = run / "ib_orders.jsonl"
+    run.mkdir()
+    bad.write_text('{"kind": "opening", "symbol": "EURUSD", "quantity": 0}\nnot json\n')
+    report = _session(_Broker(base="EUR"), run, DAYS[0], {"EURUSD": 1_000.0}, str(bad))
+    assert any(w.startswith("journal_corrupt: ") and "line 2" in w for w in report.warnings)
+    assert report.sent[0]["status"] == "refused"
+
+
+# -- 6. dust: interest or fees of a few units never make an order ---------------------------------------------
+def test_a_currency_balance_under_the_dust_threshold_is_no_position_and_makes_no_order(tmp_path):
+    broker = _Broker(base="USD")
+    broker.balances.update({"AUD": 3.5, "CHF": -2.0})      # interest, fees
+    account = _account(broker, None, send=False)
+    snap = account.snapshot({"AUDUSD": 0.66, "CHFUSD": 1.25})
+    assert "AUDUSD" not in snap.positions and "CHFUSD" not in snap.positions
+    assert account.fx_unreadable("AUDUSD") == "" and any("dust" in n for n in account.notes)
+    # a session whose books hold no AUD: no order to close 3.5 AUD
+    before = len(broker.placed)
+    report = _session(broker, tmp_path / "run", DAYS[0], {"AUDUSD": 0.0, "CHFUSD": 0.0}, None)
+    assert len(broker.placed) == before and report.sent == []
+    # the threshold follows min_order_notional when it is larger: 400 AUD = 264 USD is dust under 500
+    broker.balances["AUD"] = 400.0
+    report = _session(broker, tmp_path / "run2", DAYS[0], {"AUDUSD": 0.0}, None, min_order_notional=500.0)
+    assert len(broker.placed) == before
+    report = _session(broker, tmp_path / "run3", DAYS[0], {"AUDUSD": 0.0}, None)    # 264 USD > 100: closed
+    assert [r["symbol"] for r in report.sent] == ["AUDUSD"] and broker.balances["AUD"] == pytest.approx(0.0)
+
+
+# -- 7. a rejected order on the base pair; the operator's reset ----------------------------------------------
+def test_a_rejected_eurusd_order_is_done_in_the_journal_and_does_not_block_the_pair(tmp_path):
+    broker = _Broker(base="EUR")
+    broker.reject_cash = "Order rejected - reason: IDEALPRO size"
+    path = tmp_path / "ib_orders.jsonl"
+    path.write_text('{"kind": "opening", "symbol": "EURUSD", "quantity": 0}\n')
+    account = _account(broker, str(path))
+    account.snapshot({"EURUSD": 1.16})
+    out = account.place([ProposedOrder("EURUSD", 20_272.0, 1.16, 0.0, 20_272.0, 20_272.0)], "2026-12-07")
+    assert out[0]["status"] == "rejected"
+    done = OrdersJournal(str(path)).of_kind("done")
+    assert len(done) == 1 and done[0]["status"] == "Rejected" and "IDEALPRO size" in done[0]["reason"]
+    view = OrdersJournal(str(path)).fx_position("EURUSD")
+    assert view.unresolved == [] and view.quantity == 0.0
+    broker.reject_cash = ""
+    account = _account(broker, str(path))
+    account.snapshot({"EURUSD": 1.16})
+    assert account.fx_unreadable("EURUSD") == ""            # not blocked: sent again, filled
+    out = account.place([ProposedOrder("EURUSD", 20_272.0, 1.16, 0.0, 20_272.0, 20_272.0)], "2026-12-08")
+    assert out[0]["status"] == "filled"
+    assert OrdersJournal(str(path)).fx_position("EURUSD").quantity == pytest.approx(20_272.0)
+
+
+def test_a_reset_line_sets_the_position_and_clears_what_came_before(tmp_path):
+    j = OrdersJournal(str(tmp_path / "ib_orders.jsonl"))
+    j.append({"kind": "opening", "symbol": "EURUSD", "quantity": 0.0})
+    j.append({"kind": "sent", "id": "twd-20261201-0008", "symbol": "EURUSD", "ib_symbol": "EUR.USD",
+              "ib_order_id": 0, "ib_quantity": 20_272.0, "quantity": 20_272.0, "price": 1.16})
+    assert OrdersJournal(j.path).fx_position("EURUSD").unresolved == ["twd-20261201-0008"]
+    # the operator checked the account: the runner holds three layers
+    j.append({"kind": "reset", "symbol": "EURUSD", "quantity": 60_816.0})
+    view = OrdersJournal(j.path).fx_position("EURUSD")
+    assert view.known and view.unresolved == [] and view.quantity == 60_816.0
+    # what comes after the reset counts again
+    j.append({"kind": "exec", "id": "twd-20261208-0001", "exec_id": "x1", "symbol": "EURUSD", "ib_symbol": "EUR.USD",
+              "ib_quantity": -40_544.0, "ib_price": 1.16, "quantity": -40_544.0, "price": 1.16})
+    assert OrdersJournal(j.path).fx_position("EURUSD").quantity == pytest.approx(20_272.0)
