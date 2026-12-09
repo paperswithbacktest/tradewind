@@ -116,8 +116,9 @@ used for Phase 1 is in EUR). The run never assumes it:
   replication error. The proposal, the day's report (and its summary line) and `tracking.csv`
   give the gap with it taken out, in USD, next to the total gap: `gap_day_ex_fx = gap_day -
   fx`, `gap_cum_ex_fx = gap_cum - fx_cum` (`fx_cum`: the fx terms summed over the journal).
-  This is the tracking error of the strategies themselves. The `tracking_gap` alert still
-  reads the total gap.
+  This is the tracking error of the strategies themselves. The `tracking_gap` alert reads
+  the total gap in the account's base currency (`gap_cum_base` / `nav_base`, the reference in
+  that currency under a declared currency policy); the USD gap is given in its message.
 
 ### The currency policy: base currency, hedged or not (spec/13)
 
@@ -714,7 +715,7 @@ python -m tradewind.live.daily.session --meta meta.yaml --dir ~/pwb-paper --brok
 | `stale_symbol` | proposed anyway: symbols still stale after the fresh-price top-up, held or closed by `stale_symbol_policy` ("Fresh prices"); one line each with the last bar and the cause |
 | `run_failed` | the run failed, or a strategy failed under `sleeve_error_policy: block`; every sleeve is still run, and those in error are listed |
 | `broker_unreachable` | the account cannot be opened or read (TWS / IB Gateway closed or logged out) |
-| `tracking_gap` | the cumulative gap to the backtest is above `--alert-gap` of the NAV (1 %), or the day's gap above `--alert-gap-day` (0.5 %) |
+| `tracking_gap` | the cumulative gap to the backtest is above `--alert-gap` of the NAV (1 %), or the day's gap above `--alert-gap-day` (0.5 %); compared in the account's base currency (`base_currency`, else the account's currency: an EUR account is judged on `gap_cum_base` / `nav_base`), the USD gap given in the message |
 | `daily_loss` | the day's loss is beyond `--alert-loss` of the previous NAV (3 %) |
 | `orders_rejected` | the broker refused or cancelled orders sent |
 | `fx_position_unreadable` | forex orders not sent because their position cannot be read (spec/07 § 7.4); the other orders were sent |

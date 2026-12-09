@@ -156,7 +156,8 @@ def next_open(session: str, *, calendar: ExchangeCalendar = NYSE) -> _dt.datetim
 # --------------------------------------------------------------------------------------------- #
 @dataclass
 class AlertConfig:
-    """The thresholds of the alerts, as fractions of the account's NAV."""
+    """The thresholds of the alerts, as fractions of the account's NAV (the gaps in the
+    account's base currency, ``gap_view``)."""
 
     max_gap: float = 0.01               # |cumulative gap to the backtest| / NAV
     max_gap_day: float = 0.005          # |the day's gap| / NAV
@@ -175,18 +176,44 @@ class Alert:
     #                     orders_journal_corrupt
 
 
+def gap_view(row: dict) -> dict:
+    """The gap to the backtest as the alerts compare it: in the account's declared base currency
+    (``base_currency`` of the currency policy, else the account's currency) when the row carries
+    it, so that a EUR account is judged in EUR (spec/13: under ``hedged`` the reference is in
+    EUR, and its USD gap also holds the translation of the EUR the account keeps); in USD
+    otherwise. ``usd`` keeps the USD gap, for the report."""
+    nav = row.get("nav_real")
+    usd = {"currency": "USD", "nav": nav, "gap_cum": row.get("gap_cum", 0.0), "gap_day": row.get("gap_day", 0.0)}
+    cur = str(row.get("base_currency") or row.get("account_currency") or "USD").upper()
+    view = usd
+    if cur != "USD":
+        nav_b, cum_b, day_b = row.get("nav_base"), row.get("gap_cum_base"), row.get("gap_day_base")
+        if _finite(nav_b) and nav_b > 0 and _finite(cum_b) and _finite(day_b):
+            view = {"currency": cur, "nav": nav_b, "gap_cum": cum_b, "gap_day": day_b}
+    return dict(view, usd=usd)
+
+
 def check_day(row: dict, sent: list[dict], cfg: AlertConfig) -> list[Alert]:
-    """The alerts a completed day raises from its tracking row and its sent orders."""
+    """The alerts a completed day raises from its tracking row and its sent orders. The
+    tracking gap is compared in the account's base currency (``gap_view``); the USD gap is
+    given in the message when the two differ."""
     out = []
     nav = row.get("nav_real") or float("nan")
     if math.isfinite(nav) and nav > 0:
-        gap, gap_day = row.get("gap_cum", 0.0) / nav, row.get("gap_day", 0.0) / nav
+        v = gap_view(row)
+        cur, u = v["currency"], v["usd"]
+        gap, gap_day = v["gap_cum"] / v["nav"], v["gap_day"] / v["nav"]
+        tail_cum = tail_day = ""
+        if cur != "USD":
+            tail_cum = f"; in USD {u['gap_cum']:+,.2f} ({u['gap_cum'] / nav:+.2%} of NAV)"
+            tail_day = f"; in USD {u['gap_day']:+,.2f} ({u['gap_day'] / nav:+.2%} of NAV)"
+        unit = f" {cur}" if cur != "USD" else ""
         if abs(gap) > cfg.max_gap:
-            out.append(Alert("tracking_gap", f"gap to the backtest {row['gap_cum']:+,.2f} ({gap:+.2%} of NAV), "
-                                             f"above {cfg.max_gap:.2%}"))
+            out.append(Alert("tracking_gap", f"gap to the backtest {v['gap_cum']:+,.2f}{unit} ({gap:+.2%} of NAV), "
+                                             f"above {cfg.max_gap:.2%}{tail_cum}"))
         if abs(gap_day) > cfg.max_gap_day:
-            out.append(Alert("tracking_gap", f"the day's gap {row['gap_day']:+,.2f} ({gap_day:+.2%} of NAV), "
-                                             f"above {cfg.max_gap_day:.2%}"))
+            out.append(Alert("tracking_gap", f"the day's gap {v['gap_day']:+,.2f}{unit} ({gap_day:+.2%} of NAV), "
+                                             f"above {cfg.max_gap_day:.2%}{tail_day}"))
         change = row.get("real_change", 0.0)
         before = nav - change
         if before > 0 and change / before < -cfg.max_loss:
@@ -597,7 +624,10 @@ class DailySession:
         codes = sorted({a.code for a in alerts})
         mode = "send" if extra.get("sent") else ("propose (send refused)" if self.send else "propose")
         if report is not None:
-            summary = (f"{session} {status.upper()} | NAV {nav:,.0f} ({day_ret:+.2%}) | gap to backtest "
+            view = gap_view(row)
+            in_base = (f"{view['gap_cum']:+,.0f} {view['currency']} ({view['gap_cum'] / view['nav']:+.2%}); USD "
+                       if view["currency"] != "USD" else "")
+            summary = (f"{session} {status.upper()} | NAV {nav:,.0f} ({day_ret:+.2%}) | gap to backtest {in_base}"
                        f"{row.get('gap_cum', 0.0):+,.0f} ({(row.get('gap_cum', 0.0) / nav if nav else 0.0):+.2%}"
                        + (f"; without fx {row['gap_cum_ex_fx']:+,.0f} ({row['gap_cum_ex_fx'] / nav:+.2%})"
                           if nav and _finite(row.get("gap_cum_ex_fx")) and row.get("fx_cum") else "")
@@ -762,8 +792,11 @@ def render_markdown(d: dict) -> str:
         cur = a["currency"]
         md.append(f"- account currency **{cur}** ({a['origin']}); rate {a['rate']:.6g} USD per {cur} ({a['source']})")
         if cur != "USD" and p["nav"] is not None:
-            md.append(f"- in {cur}: NAV {money(a.get('nav_base'))}, gap to the backtest day "
-                      f"{money(t.get('gap_day_base'))}, cumulative {money(t.get('gap_cum_base'))}")
+            nb, gcb = a.get("nav_base"), t.get("gap_cum_base")
+            share = f" ({gcb / nb:+.2%} of NAV)" if _finite(nb) and nb > 0 and _finite(gcb) else ""
+            md.append(f"- in {cur}: NAV {money(nb)}, gap to the backtest day "
+                      f"{money(t.get('gap_day_base'))}, cumulative {money(gcb)}{share}; the "
+                      f"`tracking_gap` alert compares the gap in {cur}, the USD lines below are for information")
     if p["nav"] is not None:
         md += [(f"- portfolio value (NAV) {money(p['nav'])}, day {money(p['day_change'])} "
                 f"({p['day_return']:+.2%}); backtest {money(p['nav_expected'])}"),
@@ -894,6 +927,6 @@ if __name__ == "__main__":
 
 
 __all__ = ["EXIT_ALERT", "EXIT_BROKER", "EXIT_BUSY", "EXIT_FAILED", "EXIT_OK", "EXIT_STALE", "EXIT_USAGE", "Alert",
-           "AlertConfig", "DailySession", "SessionResult", "Terminated", "check_day", "closed_session", "next_open",
-           "out_of_universe_message", "prices_line", "render_markdown", "skipped_message", "stale_message", "universe_line", "universe_message",
+           "AlertConfig", "DailySession", "SessionResult", "Terminated", "check_day", "closed_session", "gap_view",
+           "next_open", "out_of_universe_message", "prices_line", "render_markdown", "skipped_message", "stale_message", "universe_line", "universe_message",
            "universe_status"]

@@ -34,6 +34,7 @@ from tradewind.live.daily.session import (
     _Lock,
     check_day,
     closed_session,
+    gap_view,
     next_open,
 )
 
@@ -252,6 +253,33 @@ def test_a_loss_beyond_the_threshold_raises_an_alert(tmp_path):
     row = {"nav_real": 100_000.0, "real_change": 0.0, "gap_cum": -1_500.0, "gap_day": -10.0}
     assert [a.code for a in check_day(row, [], AlertConfig())] == ["tracking_gap"]
 
+
+
+def test_the_tracking_gap_is_compared_in_the_accounts_base_currency():
+    # the paper run of 2026-12-08: an EUR account, hedged; in USD the gap is -1.08 % of the NAV
+    # (the translation of the EUR it keeps), in EUR, the currency the account is judged in, +0.10 %
+    rate = 1.16
+    row = {"nav_real": 1_250_000.0, "real_change": 0.0, "gap_cum": -13_500.0, "gap_day": -900.0,
+           "account_currency": "EUR", "base_currency": "EUR", "fx_rate": rate,
+           "nav_base": 1_250_000.0 / rate, "gap_cum_base": 1_076.0, "gap_day_base": 120.0}
+    assert check_day(row, [], AlertConfig()) == []
+    v = gap_view(row)
+    assert v["currency"] == "EUR" and v["gap_cum"] == 1_076.0 and v["usd"]["gap_cum"] == -13_500.0
+    # beyond the threshold in EUR: the alert, in EUR, with the USD gap for information
+    alerts = check_day(dict(row, gap_cum_base=-12_000.0), [], AlertConfig())
+    assert [a.code for a in alerts] == ["tracking_gap"]
+    assert "-12,000.00 EUR (-1.11% of NAV), above 1.00%; in USD -13,500.00 (-1.08% of NAV)" in alerts[0].message
+    day_alert = check_day(dict(row, gap_day_base=-6_000.0), [], AlertConfig())
+    assert [a.code for a in day_alert] == ["tracking_gap"] and "the day's gap -6,000.00 EUR" in day_alert[0].message
+    # no base figures (a row written before them): the USD gap, as before
+    old = {k: row[k] for k in ("nav_real", "real_change", "gap_cum", "gap_day", "account_currency")}
+    assert gap_view(old)["currency"] == "USD"
+    assert [a.code for a in check_day(old, [], AlertConfig())] == ["tracking_gap"]
+    # a USD account: unchanged, no currency in the message
+    usd = {"nav_real": 100_000.0, "real_change": 0.0, "gap_cum": -1_500.0, "gap_day": -10.0,
+           "account_currency": "USD", "nav_base": 100_000.0, "gap_cum_base": -1_500.0, "gap_day_base": -10.0}
+    (a,) = check_day(usd, [], AlertConfig())
+    assert a.message == "gap to the backtest -1,500.00 (-1.50% of NAV), above 1.00%"
 
 def test_a_send_after_the_open_cut_off_is_refused_and_alerted(tmp_path):
     rec = Recorded()

@@ -497,3 +497,39 @@ def test_the_session_raises_an_fx_policy_alert_when_a_rate_is_not_read(tmp_path,
     assert out.code == EXIT_ALERT
     fx_alerts = [a["message"] for a in out.report["alerts"] if a["code"] == "fx_policy"]
     assert any("not downloaded" in m for m in fx_alerts) and any("carry is taken as 0" in m for m in fx_alerts)
+
+
+def test_the_sessions_tracking_gap_alert_and_summary_are_in_the_base_currency(tmp_path):
+    import datetime as _dt
+
+    from tradewind.calendars import NYSE
+    from tradewind.live.daily.session import AlertConfig, DailySession, check_day
+
+    inner = _provider()
+    inner._prices = _prices
+    replay = ReplayProvider(inner, UNTIL, 4)
+    d1, d2 = [x for x in replay.dates() if NYSE.is_trading_day(x)][-2:]
+    meta = _meta(base_currency="EUR", fx_policy="hedged", capital=100_000.0, fx_rates=RATES)
+    directory = str(tmp_path / "paper")
+
+    def account(send=False):
+        return SimAccount(os.path.join(directory, "sim.json"), cash=100_000.0, currency="EUR")
+
+    DailyRunner(meta, replay, account(), directory, log=lambda *a: None, rates=ShortRates(RATES)).run_day(d1)
+    out = DailySession(meta, directory, provider_factory=lambda: replay, account_factory=account, session=d2,
+                       now=_dt.datetime.combine(_dt.date.fromisoformat(d2), _dt.time(23, 0), tzinfo=_dt.timezone.utc),
+                       alerts=AlertConfig(max_gap=1e-9, max_gap_day=1.0, max_loss=1.0), log=lambda *a: None).run()
+    t, a = out.report["tracking"], out.report["account"]
+    gaps = [x["message"] for x in out.report["alerts"] if x["code"] == "tracking_gap"]
+    assert len(gaps) == 1 and f"{t['gap_cum_base']:+,.2f} EUR ({t['gap_cum_base'] / a['nav_base']:+.2%} of NAV)" \
+        in gaps[0] and f"; in USD {t['gap_cum']:+,.2f}" in gaps[0]
+    assert f"gap to backtest {t['gap_cum_base']:+,.0f} EUR" in out.summary and "; USD " in out.summary
+    with open(out.report_md, encoding="utf-8") as fh:
+        assert "the `tracking_gap` alert compares the gap in EUR" in fh.read()
+    # the columns of tracking.csv do not change: the base figures were there already
+    journal = pd.read_csv(os.path.join(directory, "tracking.csv"))
+    assert {"nav_base", "gap_cum_base", "gap_day_base", "base_currency"} <= set(journal.columns)
+    # the same row judged in USD would not match the EUR figures: the comparison is not in USD
+    row = journal.iloc[-1].to_dict()
+    assert row["gap_cum_base"] != pytest.approx(row["gap_cum"] / row["fx_rate"])
+    assert check_day(row, [], AlertConfig(max_gap=1e-9, max_gap_day=1.0, max_loss=1.0))[0].message == gaps[0]
