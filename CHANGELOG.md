@@ -3,6 +3,17 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## Unreleased
+
+### Fixed
+
+- Live paper trading: the `tracking_gap` alert compares the gap to the backtest in the account's
+  base currency (`base_currency` of the currency policy, else the account's currency), as
+  `gap_cum_base` / `nav_base`, not in USD. An EUR account under `hedged` raised it every evening
+  on a USD gap of -1.08 % of the NAV that is the translation of the EUR it keeps; in EUR the gap
+  was +0.11 %. The USD gap is still given in the alert's message, the summary line and the
+  report; `tracking.csv` is unchanged (its base columns were already there).
+
 ## 0.0.6 (Dec 2026)
 
 Two pull requests merged on `main` since 0.0.5, both on live paper trading: #71 (a day that
