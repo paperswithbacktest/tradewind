@@ -3,7 +3,10 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
-## Unreleased
+## 0.0.7 (2026-12-09)
+
+One pull request merged on `main` since 0.0.6, on live paper trading: #74 (the `tracking_gap`
+alert compared in the account's base currency). Backtests are unchanged.
 
 ### Fixed
 

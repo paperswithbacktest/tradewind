@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tradewind"
-version = "0.0.6"
+version = "0.0.7"
 description = "An Apache 2.0 backtesting engine compatible with the backtrader API, built for depth and speed."
 readme = "README.md"
 license = { text = "Apache-2.0" }
