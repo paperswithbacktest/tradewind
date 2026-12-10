@@ -3,6 +3,22 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## 0.0.8 (2026-12-10)
+
+Live paper trading only; backtests are unchanged.
+
+### Fixed
+
+- Live IBKR (`IBPaperAccount`): a forex position is read from the cash balance of its currency
+  only (`CashBalance`). `XXXUSD` is the balance in `XXX`, in units of `XXX`, long `XXX`
+  positive (inverted pairs too: `JPYUSD` is the yen held); USD and the account's base currency
+  are never read from a balance (the base currency's own pair still comes from the orders
+  journal). A pair IB lists as a `CASH` position in `positions()` is ignored and named in the
+  report: on 10 Dec. 2026 the paper account (EUR) listed there the morning's unwinding orders
+  (`AUD.USD -73 153`, `USD.CHF -111 633`, `EUR.USD -61 039`...) while the balances were back
+  near 0. 0.0.6 and 0.0.7 let such a pair win over the balance: gross exposure 0.45 x NAV instead
+  of 0.20, and a false `fills_mismatch` on nine positions.
+
 ## 0.0.7 (2026-12-09)
 
 One pull request merged on `main` since 0.0.6, on live paper trading: #74 (the `tracking_gap`

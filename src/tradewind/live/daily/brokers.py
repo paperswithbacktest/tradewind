@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 
 from ..adapter import AdapterError
 from ..guards import RiskLimits
-from ..ibkr import PAPER_PORTS, PAPER_PREFIXES, IBAdapter
+from ..ibkr import PAPER_PORTS, PAPER_PREFIXES, IBAdapter, is_cash_pair
 from ..kraken import DEFAULT_TAKER_FEE, NON_TRADABLE_SUFFIXES, KrakenAdapter, catalogue_base
 from ..messages import Ack, Canceled, Execution, OrderRequest, Rejected
 from .aggregate import ProposedOrder
@@ -458,21 +458,22 @@ class IBPaperAccount:
             raise AdapterError("the account values are not available yet (TWS still synchronising?)")
         known = set(closes or {})
         positions: dict[str, float] = {}
+        ignored: list[str] = []
         for s, (q, avg) in snap.position_map().items():
             if not q:
                 continue
-            pair = fx_pair(s) if "." in s else None
-            if pair is not None and pair.inverted and not avg:
-                # no average cost: the book's units at the close (approximate)
-                name = self._book_symbol(s, known)
-                px = (closes or {}).get(name)
-                if not px:
-                    raise AdapterError(f"{s}: no average cost and no close of {name} to read the position in "
-                                       f"{pair.currency}")
-                positions[name] = positions.get(name, 0.0) - q / px
+            if is_cash_pair(s):
+                # an IDEALPRO pair IB lists as a CASH position is never read (spec/07 § 7.4): the
+                # paper account accumulates the pair's executions there (10 Dec. 2026: the
+                # morning's unwinding orders, while every balance was back near 0); the
+                # currencies are read from the cash balances only
+                ignored.append(f"{s} {q:+,.2f}")
                 continue
             name, bq, _px = self._to_book(s, q, avg, known)
             positions[name] = positions.get(name, 0.0) + bq
+        if ignored:
+            self.notes.append("broker: forex positions IB lists by pair, ignored (the cash balances are read): "
+                              + ", ".join(sorted(ignored)))
         positions = self._fx_from_balances(positions, known)
         working = []
         for o in snap.open_orders:
@@ -504,20 +505,17 @@ class IBPaperAccount:
         return out
 
     def _fx_from_balances(self, positions: dict[str, float], known) -> dict[str, float]:
-        """The forex positions IB did not report, read as spec/07 § 7.4 says: a pair's foreign
-        currency balance, the base currency's own pair from the orders journal. ``known``: the
-        symbols the day's books price."""
+        """The forex positions, read as spec/07 § 7.4 says, never from IB's positions by pair:
+        ``XXXUSD`` is the cash balance in ``XXX`` (``CashBalance``), in units of ``XXX``, long
+        ``XXX`` positive (the books' convention, inverted pairs too: ``JPYUSD`` is the yen
+        held); USD and the account's base currency are never read from a balance; the base
+        currency's own pair comes from the orders journal. ``known``: the symbols the day's
+        books price."""
         ad = self.adapter
         base = str(getattr(ad, "base_currency", "USD") or "USD").upper()
         balances = dict(getattr(ad, "balances", None) or {})
         usd_per = self._usd_per()
         read: dict[str, str] = {}
-        by_currency: dict[str, str] = {}
-        for name in positions:
-            p = fx_pair(name)
-            if p is not None:
-                read[name] = "IB position"
-                by_currency[p.currency] = name
         books: dict[str, str] = {}                  # currency -> the books' XXXUSD for it
         for name in sorted(known):
             p = fx_pair(name)
@@ -525,7 +523,7 @@ class IBPaperAccount:
                 books.setdefault(p.currency, name)
         for cur, units in sorted(balances.items()):
             cur = cur.upper()
-            if cur in ("USD", base) or cur in by_currency or not float(units):
+            if cur in ("USD", base) or not float(units):
                 continue
             if self._dust(cur, units, usd_per):
                 if cur in books:
@@ -540,7 +538,7 @@ class IBPaperAccount:
             positions[name] = float(units)
             read[name] = f"{cur} cash balance"
         name = books.get(base)
-        if name is not None and base not in by_currency:
+        if name is not None:
             view = self.journal.fx_position(name)
             if view.corrupt:                        # never an implicit 0: unreadable, its orders refused
                 read[name] = f"orders journal, unreadable (line(s) {', '.join(map(str, view.corrupt))})"
@@ -550,9 +548,9 @@ class IBPaperAccount:
                 read[name] = "orders journal" + (f" (unresolved: {', '.join(view.unresolved)})"
                                                  if view.unresolved else "")
         self._fx_read = read
-        other = sorted(f"{n} ({how})" for n, how in read.items() if how != "IB position")
-        if other:
-            self.notes.append("broker: forex positions IB does not report, read from: " + ", ".join(other))
+        if read:
+            self.notes.append("broker: forex positions read from: "
+                              + ", ".join(sorted(f"{n} ({how})" for n, how in read.items())))
         return positions
 
     def fx_unreadable(self, symbol: str) -> str:
@@ -568,8 +566,6 @@ class IBPaperAccount:
         base = str(getattr(self.adapter, "base_currency", "USD") or "USD").upper()
         balance = float((snap.balances if snap is not None else {}).get(cur, 0.0) or 0.0)
         held = float((snap.positions if snap is not None else {}).get(symbol, 0.0) or 0.0)
-        if self._fx_read.get(symbol) == "IB position":
-            return ""
         if cur == base:
             view = self.journal.fx_position(symbol)
             if view.corrupt:

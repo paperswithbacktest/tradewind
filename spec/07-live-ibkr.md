@@ -254,14 +254,20 @@ by currency). A runner that reads forex positions from the positions alone sees 
 evening, sends the whole target again, and the exposure piles up one layer per session. The
 rules:
 
-1. **Positions IB reports win.** A forex pair IB returns as a `CASH` position is read from it
-   (in the books' units), as before.
-2. **Otherwise, the balance of the foreign currency.** For a book symbol `XXXUSD` the
-   position is the cash balance in `XXX`, in units of `XXX`, which are the book's units. It
+1. **IB's positions by pair are never read.** A forex pair IB lists as a `CASH` position in
+   `positions()` is ignored and named in a note (diagnostic only). The paper account observed on
+   10 Dec. 2026 listed by pair the cumulated executions of the morning's unwinding orders
+   (`AUD.USD -73 153`, `USD.CHF -111 633`, `EUR.USD -61 039`...) while every balance was back
+   near 0 (AUD 0, CHF 186): read as positions, they doubled the gross exposure and raised a
+   false `fills_mismatch` on every pair. 0.0.6 let such a position win over the balance.
+2. **The balance of the foreign currency, the only source.** For a book symbol `XXXUSD` the
+   position is the cash balance in `XXX` (`CashBalance` by currency), in units of `XXX`, which
+   are the book's units, long `XXX` positive. It
    holds for an inverted pair too (`JPYUSD`, traded on `USD.JPY`): the yen held. Only the
    currencies whose `XXXUSD` the day's books price are read this way; the balance of another
    currency (one a sleeve stopped trading, a dividend) is named in a note and left out, since
-   no order could be priced to close it. USD is never a position. A balance worth less than
+   no order could be priced to close it. USD and the account's base currency are never read
+   from a balance. A balance worth less than
    the **dust threshold** -- 100 USD, or the meta-portfolio's `min_order_notional` when larger
    -- is no position (interest or fees of a few units never make an order).
 3. **The base currency's own pair** (`EURUSD` on an account in EUR) cannot be read from the

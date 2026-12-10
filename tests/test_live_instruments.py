@@ -285,6 +285,7 @@ class _StubIB:
         self.tickers = {}
         self.pos = []
         self.fill_list = []
+        self.values = []                      # extra account values (CashBalance, ExchangeRate by currency)
 
     def connect(self, host, port, clientId, readonly=False, account=""):
         self.connected = True
@@ -310,7 +311,8 @@ class _StubIB:
     def accountValues(self, account=""):
         v = types.SimpleNamespace
         return [v(tag="TotalCashValue", value="100000", currency="USD"),
-                v(tag="NetLiquidation", value="110000", currency="USD")]
+                v(tag="NetLiquidation", value="110000", currency="USD")] + [
+                v(tag=t, value=str(x), currency=c) for t, x, c in self.values]
 
     def positions(self, account=""):
         return self.pos
@@ -388,12 +390,17 @@ def test_ibkr_account_sends_a_future_substitute_on_its_contract():
     assert (order.action, order.totalQuantity, order.tif) == ("BUY", 3.0, "DAY")
 
 
-def test_ibkr_account_reads_forex_positions_and_fills_in_the_books_units():
+def test_ibkr_account_reads_forex_positions_from_the_balances_and_fills_in_the_books_units():
+    """Forex positions are the cash balances (spec/07 § 7.4), in the books' units (the yen held
+    for JPYUSD); the CASH positions IB lists by pair are ignored, whatever they say."""
     stub = _StubIB()
     ns = types.SimpleNamespace
-    stub.pos = [ns(contract=ns(symbol="USD", currency="JPY", secType="CASH"), position=-26_000.0, avgCost=153.0),
-                ns(contract=ns(symbol="USD", currency="NOK", secType="CASH"), position=5_000.0, avgCost=10.0),
-                ns(contract=ns(symbol="AUD", currency="USD", secType="CASH"), position=-30_000.0, avgCost=0.7),
+    stub.values = [("CashBalance", 3_978_000.0, "JPY"), ("CashBalance", -50_000.0, "NOK"),
+                   ("CashBalance", -30_000.0, "AUD"), ("ExchangeRate", 0.0065, "JPY"), ("ExchangeRate", 0.1, "NOK"),
+                   ("ExchangeRate", 0.7, "AUD")]
+    stub.pos = [ns(contract=ns(symbol="USD", currency="JPY", secType="CASH"), position=-52_000.0, avgCost=153.0),
+                ns(contract=ns(symbol="USD", currency="NOK", secType="CASH"), position=9_000.0, avgCost=10.0),
+                ns(contract=ns(symbol="AUD", currency="USD", secType="CASH"), position=-61_000.0, avgCost=0.7),
                 ns(contract=ns(symbol="SPY", currency="USD", secType="STK"), position=10.0, avgCost=700.0)]
     stub.fill_list = [ns(contract=ns(symbol="USD", currency="JPY", secType="CASH"), time=pd.Timestamp("2026-12-15"),
                          commissionReport=ns(commission=2.0),
@@ -404,6 +411,7 @@ def test_ibkr_account_reads_forex_positions_and_fills_in_the_books_units():
     snap = account.snapshot(closes)
     assert snap.positions == pytest.approx({"JPYUSD": 26_000 * 153.0, "NOKUSD": -50_000.0, "AUDUSD": -30_000.0,
                                             "SPY": 10.0})
+    assert any("ignored" in n and "USD.JPY -52,000.00" in n for n in account.notes)
     fills = account.settle("2026-12-15", closes, closes)
     assert fills[0].symbol == "JPYUSD" and fills[0].quantity == pytest.approx(3_978_000)
     assert fills[0].price == pytest.approx(1 / 153.0) and fills[0].costs == 2.0

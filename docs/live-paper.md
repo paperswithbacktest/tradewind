@@ -185,8 +185,9 @@ USD. The IBKR account converts at the broker:
   to 3 % by the reconciliation.
 - **Where a forex position is read** (spec/07 § 7.4). IB need not report a conversion as a
   `CASH` position: the paper account reports none, the currencies show only in its cash
-  balances. A pair IB reports is read from IB; otherwise `XXXUSD` is the cash balance in `XXX`
-  (the yen held for `JPYUSD`), for the currencies the day's books price; another currency's
+  balances. A pair IB does list as a `CASH` position is ignored (named in the report): the
+  paper account lists there the cumulated executions of a pair, not what the account holds.
+  `XXXUSD` is the cash balance in `XXX`, in units of `XXX`, long positive (the yen held for `JPYUSD`), for the currencies the day's books price; another currency's
   balance is named in the report and left alone. The account's own currency pair (`EURUSD` on
   an account in EUR) is the sum of the runner's own executions on it, kept in
   `ib_orders.jsonl`: its EUR balance is the capital too. That journal does not see a holding of
