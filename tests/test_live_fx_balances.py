@@ -21,7 +21,7 @@ from tradewind.live.ibkr import IBAdapter
 ns = types.SimpleNamespace
 
 #: USD per unit of each currency (fixed over the three sessions)
-USD_PER = {"USD": 1.0, "EUR": 1.16, "AUD": 0.66, "CHF": 1.25, "NOK": 0.10, "PLN": 0.27}
+USD_PER = {"USD": 1.0, "EUR": 1.16, "AUD": 0.66, "CHF": 1.25, "NOK": 0.10, "PLN": 0.27, "CAD": 0.70}
 #: the forex targets of 1-3 Dec. (books' units)
 TARGET = {"AUDUSD": 24_506.0, "CHFUSD": -31_813.0, "NOKUSD": 62_631.0, "PLNUSD": -26_105.0}
 DAYS = ["2026-12-01", "2026-12-02", "2026-12-03"]
@@ -254,14 +254,118 @@ def test_an_inverted_pair_is_read_in_the_foreign_currency_and_unpriced_balances_
     assert "USDUSD" not in snap.positions and "EURUSD" not in snap.positions
 
 
-def test_a_cash_position_ib_reports_wins_over_the_balance():
-    broker = _Broker()
-    broker.balances["AUD"] = 30_000.0
+def _cash(pair: str, q: float, avg: float = 0.0):
+    """A ``CASH`` position as IB lists one: ``AUD.USD`` -> symbol AUD, currency USD."""
+    return ns(contract=ns(symbol=pair[:3], currency=pair[4:], secType="CASH"), position=q, avgCost=avg)
+
+
+def _with_pairs(account, pairs):
+    """The positions IB returns: the broker's stocks plus ``pairs`` (CASH positions by pair)."""
+    stocks = account.adapter.ib.positions
+    account.adapter.ib.positions = lambda account="": stocks() + [_cash(p, q, a) for p, q, a in pairs]
+
+
+#: 10 Dec. 2026, the EUR paper account after the morning's unwinding: IB still lists by pair the
+#: very orders that unwound the currencies, while the cash balances are back near 0
+PHANTOM_PAIRS = [("AUD.USD", -73_153.0, 0.65704), ("USD.CAD", 13_053.0, 1.43315), ("USD.CHF", -111_633.0, 0.85646),
+                 ("EUR.USD", -61_039.0, 1.08498), ("USD.NOK", 19_057.0, 9.8362), ("USD.PLN", -19_113.0, 4.10306)]
+REAL_BALANCES = {"AUD": 0.0, "CAD": 17.0, "CHF": 186.0, "NOK": 624.0, "PLN": 67.0, "EUR": 1_000_674.0,
+                 "USD": -47_186.0}
+FX_CLOSES = {"AUDUSD": 0.66, "CADUSD": 0.70, "CHFUSD": 1.25, "EURUSD": 1.16, "NOKUSD": 0.10, "PLNUSD": 0.27}
+
+
+def test_cash_positions_ib_lists_by_pair_are_ignored_the_balances_are_read():
+    """The case of 10 Dec.: 0.0.7 read AUDUSD -73 153, CHFUSD +95 609, EURUSD -61 039... from IB's
+    positions by pair; the account held AUD 0, CHF 186. The positions are the balances."""
+    broker = _Broker(base="EUR")
+    broker.balances = dict(REAL_BALANCES)
+    broker.stocks = {"SPY": 2_000.0}
     account = _account(broker, None, send=False)
-    account.adapter.ib.positions = lambda account="": [
-        ns(contract=ns(symbol="AUD", currency="USD", secType="CASH"), position=29_000.0, avgCost=0.66)]
+    _with_pairs(account, PHANTOM_PAIRS)
+    snap = account.snapshot({**FX_CLOSES, "SPY": 100.0})
+    fx = {s: q for s, q in snap.positions.items() if s in FX_CLOSES}
+    # CHF 186 = 232 USD is above the dust threshold (100 USD): a (small) position; CAD 17, NOK 624
+    # and PLN 67 are dust; AUD 0 is nothing; EUR, the account's currency, is never a position
+    # (EURUSD is read from the orders journal, which knows nothing of it here)
+    assert fx == {"CHFUSD": 186.0}
+    assert snap.positions["SPY"] == 2_000.0
+    gross_fx = sum(abs(q) * FX_CLOSES[s] for s, q in fx.items())
+    assert gross_fx < 1e-3 * snap.nav                     # 0.0007 x NAV again, not 0.25
+    ignored = next(n for n in account.notes if "forex positions IB lists by pair, ignored" in n)
+    assert all(p in ignored for p, _q, _a in PHANTOM_PAIRS) and "AUD.USD -73,153.00" in ignored
+    assert any("CHFUSD (CHF cash balance)" in n for n in account.notes)
+    assert account.fx_unreadable("AUDUSD") == "" and account.fx_unreadable("CHFUSD") == ""
+
+
+def test_a_usd_account_reads_eurusd_from_the_eur_balance_never_from_the_pair():
+    broker = _Broker(base="USD")
+    broker.balances.update({"EUR": 20_272.0, "AUD": -24_506.0})
+    account = _account(broker, None, send=False)
+    _with_pairs(account, [("EUR.USD", 81_311.0, 1.16), ("AUD.USD", 48_000.0, 0.66)])
+    snap = account.snapshot({"EURUSD": 1.16, "AUDUSD": 0.66})
+    assert snap.positions == {"EURUSD": 20_272.0, "AUDUSD": -24_506.0}   # units of EUR / AUD, long positive
+    assert "USDUSD" not in snap.positions
+
+
+def test_a_zero_balance_is_no_position_whatever_the_pair_ib_lists():
+    broker = _Broker(base="USD")
+    broker.balances["AUD"] = 0.0
+    account = _account(broker, None, send=False)
+    _with_pairs(account, [("AUD.USD", -73_153.0, 0.65704)])
     snap = account.snapshot({"AUDUSD": 0.66})
-    assert snap.positions == {"AUDUSD": 29_000.0}
+    assert snap.positions == {}
+    assert account.fx_unreadable("AUDUSD") == ""          # nothing held, nothing to guard
+
+
+class _PhantomIB(_PaperIB):
+    """The paper account of 10 Dec.: every IDEALPRO execution also adds to a ``CASH`` position
+    of the pair, which IB lists in ``positions()`` whatever the balances hold."""
+
+    def placeOrder(self, contract, order):
+        trade = super().placeOrder(contract, order)
+        if contract.secType == "CASH" and trade.orderStatus.status == "Filled":
+            key = f"{contract.symbol}.{contract.currency}"
+            q = trade.orderStatus.filled * (1.0 if order.action == "BUY" else -1.0)
+            self.broker.pairs[key] = self.broker.pairs.get(key, 0.0) + q
+        return trade
+
+    def positions(self, account=""):
+        return super().positions(account) + [_cash(p, q, 1.0) for p, q in self.broker.pairs.items() if q]
+
+
+def test_unwinding_with_phantom_pairs_raises_no_fills_mismatch(tmp_path):
+    """Two sessions: the first closes AUD and CHF balances (the books want 0), the second
+    finds the balances at 0 while IB lists the unwinding orders as pairs. The positions read
+    are the balances: no new order, and the reconciliation finds what was sent."""
+    from tradewind.live.daily.session import DailySession
+
+    broker = _Broker(base="EUR")
+    broker.balances.update({"AUD": 73_153.0, "CHF": -95_423.0})
+    broker.pairs = {"AUD.USD": 24_506.0}                  # an earlier phantom, ignored too
+    run = tmp_path / "run"
+    target = {"AUDUSD": 0.0, "CHFUSD": 0.0}
+    reports = []
+    for day in DAYS[:2]:
+        adapter = IBAdapter("127.0.0.1", 4002, 951, ib=_PhantomIB(broker), ib_module=_ibm(), readonly=False)
+        account = IBPaperAccount(port=4002, adapter=adapter, send=True, ack_wait=2.0,
+                                 journal=str(run / "ib_orders.jsonl"))
+        try:
+            runner = DailyRunner(_meta(), _Fixed(target), account, str(run), today=day, log=lambda *a: None)
+            reports.append(runner.run_day(day, send=True))
+        finally:
+            account.close()
+        broker.restart()
+    first, second = reports
+    assert {r["symbol"]: r["status"] for r in first.sent} == {"AUDUSD": "filled", "CHFUSD": "filled"}
+    assert broker.balances["AUD"] == pytest.approx(0.0, abs=1.0)
+    assert broker.balances["CHF"] == pytest.approx(0.0, abs=1.0)
+    assert broker.pairs["AUD.USD"] == pytest.approx(24_506.0 - 73_153.0)   # what IB lists: not a holding
+    assert second.sent == []                              # no order to "close" the phantom pairs
+    state = json.loads((run / "state.json").read_text())["days"]
+    assert {s: q for s, q in state[DAYS[1]]["held"].items() if s in target} == {}
+    session = DailySession(None, str(run), provider_factory=None, account_factory=None, log=lambda *a: None)
+    session._mark(DAYS[0], phase="sent", sent=first.sent)
+    assert session._reconcile(DAYS[1], {"working": []})["mismatches"] == []
 
 
 # -- 2. the base currency's pair on an account in that currency --------------------------------------------
