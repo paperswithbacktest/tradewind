@@ -20,7 +20,14 @@ Backtests: a new, opt-in margin account; the default (oracle) account is unchang
   page on 2026-12-10), ACT/360, floor 0.75 %, in the account currency (`MarginInterest`,
   `MarginSchedule`, `RateSeries`). `broker.margin_report()`: the largest debit, the interest,
   the days in debit, the orders financed, the Reg T refusals, the margin calls.
-  `set_margin("cash")` restores the oracle's account.
+- `set_margin("cash")` (`CashAccountBuyingPower`): a broker's cash account. The oracle, as
+  backtrader, carries the cash of a refused order in the batch's running cash, so one purchase
+  beyond the cash refuses every purchase behind it at the same open. Here only that order is
+  refused, whole (as at Interactive Brokers), each order after it is checked against the cash
+  really left, and the sales still queued at the same open are counted first, at the check
+  and at the fill. A run the oracle never refuses is the oracle's run bit for bit.
+  `set_margin("oracle")` restores the default account, carry included (the oracle tests
+  compare it to backtrader).
 - A run the cash check never refuses and never leaves in debit is the oracle's run bit for bit
   under `set_margin("reg_t")` (`tests/test_margin.py`, long and long-short books on the array
   paths).

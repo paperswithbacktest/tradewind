@@ -311,6 +311,98 @@ class RegTMargin(CompatCashBuyingPower):
         return rate * abs(quantity) * price * security.properties.contract_multiplier
 
 
+# -- the cash account --------------------------------------------------------------------------
+
+
+class CashAccountBuyingPower(CompatCashBuyingPower):
+    """A broker's cash account (``set_margin("cash")``): the oracle's cash check without its
+    deficit carry, the batch's sales counted first.
+
+    The oracle (backtrader) subtracts the cash of **every** order of a batch from the running
+    cash, refused ones included: one purchase the cash cannot cover leaves the running cash
+    negative and every purchase behind it in the batch is refused too, however small. At
+    Interactive Brokers only the order beyond the available funds is refused, whole (IB does
+    not shrink an order to the cash); each order after it is checked against the cash really
+    left. So here:
+
+    * an order the oracle accepts is accepted as before, with the same arithmetic (a run the
+      oracle never refuses is the oracle's run, bit for bit);
+    * an order it refuses is accepted when the cash of the sales still queued in the batch
+      covers it (they fill at the same open: a trader's sales fund his purchases);
+    * otherwise it is refused (``Margin``) and consumes **nothing**: the running cash and the
+      position stay as they were for the orders behind it;
+    * at the fill, a purchase the cash left cannot cover still fills when the sales still
+      pending at this open cover it; otherwise it is refused, whole, as by the oracle.
+    """
+
+    __slots__ = ()
+
+    def _queued_sales(self, broker, queue, exclude, price_of) -> float:
+        """The cash the sales still in ``queue`` (market orders, other than ``exclude``)
+        bring once filled at ``price_of``, fees deducted."""
+        cash = 0.0
+        for o in queue:
+            if o is exclude or o.size >= 0 or not o.alive() or o.exectype != _MARKET:
+                continue
+            security = getattr(o.data, "security", None)
+            if security is None or security._broker is not broker:
+                continue
+            price = price_of(security)
+            if price is None or not math.isfinite(price):
+                continue
+            position = broker.getposition(security.feed)
+            fee = _fee_of(security, o, o.size, price, broker._now)
+            flow = self.cash_delta(o, price, position.size, fee, position.price)
+            if flow > 0:
+                cash += flow
+        return cash
+
+    def check_order(self, security, order, check_price, state):
+        sid = security.id
+        before = state.pseudo_positions.get(sid)
+        check = super().check_order(security, order, check_price, state)
+        if check.accepted:
+            return check
+        broker = security._broker
+        sales = self._queued_sales(broker, broker.submitted, order,
+                                   lambda sec: broker._check_price(_PROBE, sec.feed))
+        if state.running_cash - check.cash_consumed + sales >= 0:
+            return check._replace(accepted=True, reason="")
+        # refused: nothing carried, the position as it was
+        if before is None:
+            before = broker.getposition(security.feed).size
+        state.pseudo_positions[sid] = before
+        return BuyingPowerCheck(False, 0.0, check.reason)
+
+    def check_fill(self, security, order, fill: FillProposal, cash: float, time=0):
+        allowed = super().check_fill(security, order, fill, cash, time)
+        if allowed is not None and allowed.quantity == fill.quantity:
+            return allowed
+        broker = security._broker
+        market = broker.market
+
+        def open_now(sec):
+            sid_ = sec.id
+            if market is None or sid_ >= len(market.has_bar) or not market.has_bar[sid_]:
+                return None
+            return float(market.gather("open", np.array([sid_]))[0])
+
+        sales = self._queued_sales(broker, broker.pending, order, open_now)
+        if not sales:
+            return allowed
+        position = broker.getposition(security.feed)
+        fee = _fee_of(security, order, fill.quantity, fill.price, time)
+        if cash + self.cash_delta(order, fill.price, position.size, fee, position.price) + sales >= 0:
+            return fill
+        return allowed
+
+
+def _fee_of(security, order, size, price, time) -> float:
+    from .models import order_fee
+
+    return order_fee(security.models.fee, security, order, size, price, time)
+
+
 # -- maintenance -------------------------------------------------------------------------------
 
 
@@ -529,6 +621,6 @@ class MarginInterest:
 
 
 __all__ = [
-    "IBKR_PRO", "REG_T_LIMIT", "MarginInterest", "MarginLedger", "MarginSchedule", "RateSeries", "RegTMargin",
-    "RegTMarginCall",
+    "IBKR_PRO", "REG_T_LIMIT", "CashAccountBuyingPower", "MarginInterest", "MarginLedger", "MarginSchedule",
+    "RateSeries", "RegTMargin", "RegTMarginCall",
 ]

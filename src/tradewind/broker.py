@@ -30,7 +30,7 @@ from .cashbook import CashBook
 from .clock import ALWAYS_OPEN, TimeSlice
 from .comminfo import CommInfoBase, CommissionInfo
 from .events import CorporateActionEvent, EventBus, OrderEvent, TradeEvent
-from .margin import MarginInterest, MarginLedger, RegTMargin, RegTMarginCall
+from .margin import CashAccountBuyingPower, MarginInterest, MarginLedger, RegTMargin, RegTMarginCall
 from .market import MarketState, PortfolioState
 from .models import (
     BatchState,
@@ -55,9 +55,9 @@ from .trade import Trade
 
 _MARKET = Order.Market
 _CLOSE = Order.Close
-# the buying-power models the array paths of phases 5 and 6 compute (a Reg T account computes
-# the oracle's cash check; what it refuses there goes order by order)
-_VECTOR_BUYING_POWER = (CompatCashBuyingPower, RegTMargin)
+# the buying-power models the array paths of phases 5 and 6 compute (a Reg T or a cash account
+# computes the oracle's cash check; what it refuses there goes order by order)
+_VECTOR_BUYING_POWER = (CompatCashBuyingPower, RegTMargin, CashAccountBuyingPower)
 
 # what ``_scheme_kind`` answers for each commission class: 0 the per-order path only, 1 the
 # base formulas (vectorised), 2 a scheme of its own ``_getcommission`` (called per order)
@@ -398,7 +398,8 @@ class BackBroker(BrokerBase):
                    maintenance: float = 0.25, short_initial: float | None = None,
                    short_maintenance: float | None = 0.30, margin_call: bool = True,
                    cash_adjustment=None, benchmark_name: str = "") -> MarginLedger | None:
-        """The account of the run: ``"reg_t"`` (a margin account) or ``"cash"`` (the oracle).
+        """The account of the run: ``"reg_t"`` (a margin account), ``"cash"`` (a broker's cash
+        account) or ``"oracle"`` (the default: backtrader's account).
 
         ``"reg_t"`` swaps the buying power of every security without its own models for
         ``RegTMargin`` (the oracle's cash check, then Reg T: an order the cash refuses is
@@ -410,17 +411,24 @@ class BackBroker(BrokerBase):
         costs nothing (the oracle). Returns the run's ``MarginLedger``, also
         ``margin_report()``. Every other model of the default set is kept, so a run the
         cash never refuses and never leaves in debit is the oracle's run, bit for bit.
+        ``"cash"`` swaps it for ``CashAccountBuyingPower``: the oracle's cash check without
+        its deficit carry -- an order the cash refuses is refused alone, whole, and the
+        orders behind it are checked against the cash really left, the sales of the same
+        batch counted first (Interactive Brokers' cash account). A run the oracle never
+        refuses is the oracle's run, bit for bit. ``"oracle"`` puts the default back,
+        refused-order carry included (backtrader's, which the oracle tests reproduce).
         Call it before ``run``.
         """
-        if account == "cash":
+        if account in ("cash", "oracle"):
+            cls = CashAccountBuyingPower if account == "cash" else CompatCashBuyingPower
             models = self.models.replace(
-                buying_power=CompatCashBuyingPower(checksubmit=self.p.checksubmit, shortcash=self.p.shortcash),
+                buying_power=cls(checksubmit=self.p.checksubmit, shortcash=self.p.shortcash),
                 margin_interest=NoInterest())
             self._tw_margin_ledger = None
             self.set_profile(models, margin_call=False)
             return None
         if account != "reg_t":
-            raise ValueError("account is 'reg_t' or 'cash'")
+            raise ValueError("account is 'reg_t', 'cash' or 'oracle'")
         ledger = MarginLedger(currency=self.cashbook.account_currency, benchmark=benchmark_name)
         bp = RegTMargin(initial, maintenance, short_initial, short_maintenance, ledger=ledger,
                         checksubmit=self.models.buying_power.checksubmit,
@@ -1112,7 +1120,9 @@ class BackBroker(BrokerBase):
         buy later in it -- and each is Accepted or Margin before any fill happens. The
         running cash takes the cash flow of **every** order, refused ones included: an
         order is Accepted when the running cash is still non-negative after it, Margin
-        otherwise (``a_new_anomaly…``, 2020-05-28: 48 orders, 20 refusals).
+        otherwise (``a_new_anomaly…``, 2020-05-28: 48 orders, 20 refusals). That carry is
+        the oracle's (``CompatCashBuyingPower``); ``set_margin("cash")`` and
+        ``set_margin("reg_t")`` consume nothing for a refused order.
         """
         submitted = self.submitted
         if not submitted:
@@ -1178,7 +1188,7 @@ class BackBroker(BrokerBase):
         orders = list(self.submitted)
         n_sec = len(market.length)
         sids, sizes, schemes, checks = [], [], [], []
-        margined = False       # a Reg T account (``set_margin``): its refusals take the per-order path
+        margined = False       # an account of ``set_margin``: its refusals take the per-order path
         for o in orders:
             et = o.exectype
             if o._tw_bracket is not None or o._tw_oco is not None or (et != _MARKET and et != _CLOSE):

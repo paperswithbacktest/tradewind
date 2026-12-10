@@ -143,7 +143,14 @@ cerebro.broker.margin_report()     # max_debit, interest, days_in_margin, refusa
 - **Parity**: a run the cash check never refuses and never leaves in debit is the oracle's
   run bit for bit (the array paths stay on; a batch with a refusal goes order by order).
 
-`set_margin("cash")` puts the oracle's account back.
+`set_margin("cash")` gives a broker's cash account (`CashAccountBuyingPower`): the oracle's
+cash check without its deficit carry. The oracle, as backtrader, subtracts the cash of every
+order of a batch from the running cash, refused ones included, so one purchase beyond the cash
+refuses every purchase behind it; in the cash account only that order is refused, whole (as at
+Interactive Brokers, which does not cut an order down to the cash), each order after it is
+checked against the cash really left, and the sales still queued at the same open count first,
+at the check and at the fill. A run the oracle never refuses is the oracle's run bit for bit.
+`set_margin("oracle")` puts the default account back, carry included.
 
 ## Borrowing shares
 

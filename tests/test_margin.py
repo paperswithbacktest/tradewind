@@ -16,7 +16,15 @@ import pandas as pd
 import pytest
 
 import tradewind as tw
-from tradewind.margin import IBKR_PRO, MarginInterest, MarginSchedule, RateSeries, RegTMargin
+from tradewind.margin import (
+    IBKR_PRO,
+    CashAccountBuyingPower,
+    MarginInterest,
+    MarginSchedule,
+    RateSeries,
+    RegTMargin,
+)
+from tradewind.models import CompatCashBuyingPower
 
 NS_PER_DAY = 86_400_000_000_000
 
@@ -53,7 +61,7 @@ class Script(tw.Strategy):
                                 bool(order.info.get("margin_call", False))))
 
 
-def run(frames, margin=None, cash=100_000.0, **params):
+def run(frames, margin=None, cash=100_000.0, account="reg_t", **params):
     engine = tw.Engine(stdstats=False)
     for name, f in frames.items():
         engine.adddata(tw.feeds.PandasData(dataname=f), name=name)
@@ -61,7 +69,7 @@ def run(frames, margin=None, cash=100_000.0, **params):
     engine.broker.setcash(cash)
     ledger = None
     if margin is not None:
-        ledger = engine.broker.set_margin("reg_t", **margin)
+        ledger = engine.broker.set_margin(account, **margin)
     strategy = engine.run()[0]
     return strategy, ledger, engine.broker
 
@@ -240,39 +248,104 @@ class Book(tw.Strategy):
             self.order_target_percent(self.datas[k], target=float(w[k]))
 
 
+def _run_book(frames, account, short, gross):
+    engine = tw.Engine(stdstats=False)
+    for name, f in frames.items():
+        engine.adddata(tw.feeds.PandasData(dataname=f), name=name)
+    engine.addstrategy(Book, short=short, gross=gross)
+    engine.broker.setcash(1_000_000.0)
+    if account == "reg_t":
+        engine.broker.set_margin("reg_t", benchmarks={"USD": 0.05})
+    elif account is not None:
+        engine.broker.set_margin(account)
+    return engine.run()[0], engine.broker
+
+
 @pytest.mark.parametrize("short, gross, n_assets", [(False, 0.9, 40), (False, 0.97, 6), (True, 1.6, 40)])
 def test_no_refusal_run_is_the_oracle_run_bit_for_bit(short, gross, n_assets):
     frames = _random_panel(n_assets, 160, seed=11)
-
-    def go(margin):
-        engine = tw.Engine(stdstats=False)
-        for name, f in frames.items():
-            engine.adddata(tw.feeds.PandasData(dataname=f), name=name)
-        engine.addstrategy(Book, short=short, gross=gross)
-        engine.broker.setcash(1_000_000.0)
-        if margin:
-            engine.broker.set_margin("reg_t", benchmarks={"USD": 0.05})
-        return engine.run()[0], engine.broker
-
-    oracle, _ = go(False)
+    oracle, _ = _run_book(frames, None, short, gross)
     assert oracle.refused == 0
-    margin, broker = go(True)
+    margin, broker = _run_book(frames, "reg_t", short, gross)
     report = broker.margin_report()
     assert report["refusals"] == {"reg_t_limit": 0} and report["financed_orders"] == 0
     assert report["interest"] == 0.0
     assert np.array_equal(np.array(oracle.values), np.array(margin.values))
+    for account in ("cash", "oracle"):
+        other, _ = _run_book(frames, account, short, gross)
+        assert other.refused == 0
+        assert np.array_equal(np.array(oracle.values), np.array(other.values))
 
 
-def test_cash_account_is_the_oracle():
+def test_oracle_account_restores_the_default():
     a = bars(np.full(10, 100.0))
     engine = tw.Engine(stdstats=False)
     engine.adddata(tw.feeds.PandasData(dataname=a), name="A")
     engine.addstrategy(Script, orders={1: [(0, 1500)]})
     engine.broker.setcash(100_000.0)
     engine.broker.set_margin("reg_t")
-    assert engine.broker.set_margin("cash") is None
+    assert engine.broker.set_margin("oracle") is None
+    assert type(engine.broker.models.buying_power) is CompatCashBuyingPower
     strategy = engine.run()[0]
     assert statuses(strategy, "Margin") and engine.broker.margin_report() is None
+
+
+# -- the cash account ---------------------------------------------------------------------------------
+
+
+def _five():
+    return {name: bars(np.full(10, 100.0)) for name in "ABCDE"}
+
+
+# 10 000 each, but B asks for 100 000 of the 100 000 the account holds once A is paid
+FIVE = {1: [(0, 100), (1, 1000), (2, 100), (3, 100), (4, 100)]}
+
+
+def test_oracle_carries_a_refused_order_into_the_rest_of_the_batch():
+    # backtrader's behaviour, which the oracle reproduces: B's cash stays in the running cash
+    for account in (None, "oracle"):
+        strategy, _, _ = run(_five(), margin={} if account else None, account=account or "reg_t",
+                                  orders=FIVE)
+        assert [e[1] for e in statuses(strategy, "Margin")] == ["B", "C", "D", "E"]
+
+
+def test_cash_account_refuses_only_the_order_beyond_the_cash():
+    strategy, ledger, broker = run(_five(), margin={}, account="cash", orders=FIVE)
+    assert ledger is None and broker.margin_report() is None
+    assert [e[1] for e in statuses(strategy, "Margin")] == ["B"]
+    assert [e[1] for e in statuses(strategy, "Completed")] == ["A", "C", "D", "E"]
+    sizes = [broker.getposition(sec.feed).size for sec in broker.securities]
+    assert sizes == [100, 0, 100, 100, 100]          # B refused whole, not cut to the cash
+    assert strategy.cash[-1] == pytest.approx(60_000.0)
+    assert isinstance(broker.models.buying_power, CashAccountBuyingPower)
+
+
+def test_cash_account_counts_the_batch_sales_first():
+    a, b = bars(np.full(10, 100.0)), bars(np.full(10, 50.0))
+    # bar 5: the buy of B (95 000) is sent ahead of the sale of A (99 000) that funds it
+    plan = {1: [(0, 990)], 5: [(1, 1900), (0, -990)]}
+    oracle, _, _ = run({"A": a, "B": b}, orders=plan)
+    assert [e[1] for e in statuses(oracle, "Margin")] == ["B"]
+    strategy, _, broker = run({"A": a, "B": b}, margin={}, account="cash", orders=plan)
+    assert not statuses(strategy, "Margin")
+    assert [broker.getposition(sec.feed).size for sec in broker.securities] == [0, 1900]
+    assert strategy.cash[-1] == pytest.approx(5_000.0)
+    # beyond what the sales bring, the purchase is refused whole
+    plan = {1: [(0, 990)], 5: [(1, 2100), (0, -990)]}
+    strategy, _, broker = run({"A": a, "B": b}, margin={}, account="cash", orders=plan)
+    assert [e[1] for e in statuses(strategy, "Margin")] == ["B"]
+    assert [broker.getposition(sec.feed).size for sec in broker.securities] == [0, 0]
+
+
+def test_cash_account_on_the_array_paths():
+    # 40 orders (the array path of phase 5), the 2nd beyond the cash: only it is refused
+    frames = {f"S{k:02d}": bars(np.full(10, 100.0)) for k in range(40)}
+    orders = {1: [(0, 10), (1, 5000)] + [(k, 10) for k in range(2, 40)]}
+    oracle, _, _ = run(frames, orders=orders)
+    assert len(statuses(oracle, "Margin")) == 39
+    strategy, _, _ = run(frames, margin={}, account="cash", orders=orders)
+    assert [e[1] for e in statuses(strategy, "Margin")] == ["S01"]
+    assert len(statuses(strategy, "Completed")) == 39
 
 
 def test_regt_model_is_a_compat_model():
