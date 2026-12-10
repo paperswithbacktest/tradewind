@@ -102,30 +102,24 @@ class MarginLedger:
         self.last_refusal = day
         self.by_symbol[symbol] = self.by_symbol.get(symbol, 0) + 1
 
+    # the report's keys, in order: (key, attribute); the refusals and the symbols are added
+    _REPORT = (("currency", "currency"), ("benchmark", "benchmark"), ("max_debit", "max_debit"),
+               ("max_debit_date", "max_debit_date"), ("interest", "interest"),
+               ("days_in_margin", "days_in_margin"), ("bars_in_margin", "bars_in_margin"),
+               ("first_debit", "first_debit"), ("last_debit", "last_debit"),
+               ("financed_orders", "financed"), ("refusals_at_check", "refusals_at_check"),
+               ("refusals_at_fill", "refusals_at_fill"), ("first_refusal", "first_refusal"),
+               ("last_refusal", "last_refusal"), ("margin_calls", "margin_calls"),
+               ("first_margin_call", "first_margin_call"))
+
     def report(self) -> dict:
         """A plain dict (JSON-ready): the ``margin`` block of a run report."""
-        top = sorted(self.by_symbol.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
-        return {
-            "account": "reg_t",
-            "currency": self.currency,
-            "benchmark": self.benchmark,
-            "max_debit": self.max_debit,
-            "max_debit_date": self.max_debit_date,
-            "interest": self.interest,
-            "days_in_margin": self.days_in_margin,
-            "bars_in_margin": self.bars_in_margin,
-            "first_debit": self.first_debit,
-            "last_debit": self.last_debit,
-            "financed_orders": self.financed,
-            "refusals": {REG_T_LIMIT: self.refusals},
-            "refusals_at_check": self.refusals_at_check,
-            "refusals_at_fill": self.refusals_at_fill,
-            "first_refusal": self.first_refusal,
-            "last_refusal": self.last_refusal,
-            "refused_symbols": dict(top),
-            "margin_calls": self.margin_calls,
-            "first_margin_call": self.first_margin_call,
-        }
+        out: dict = {"account": "reg_t"}
+        out.update((key, getattr(self, attr)) for key, attr in self._REPORT)
+        out["refusals"] = {REG_T_LIMIT: self.refusals}
+        ranked = sorted(self.by_symbol.items(), key=lambda kv: (-kv[1], kv[0]))
+        out["refused_symbols"] = dict(ranked[:10])
+        return out
 
 
 # -- buying power ------------------------------------------------------------------------------
