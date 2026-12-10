@@ -30,6 +30,7 @@ from .cashbook import CashBook
 from .clock import ALWAYS_OPEN, TimeSlice
 from .comminfo import CommInfoBase, CommissionInfo
 from .events import CorporateActionEvent, EventBus, OrderEvent, TradeEvent
+from .margin import MarginInterest, MarginLedger, RegTMargin, RegTMarginCall
 from .market import MarketState, PortfolioState
 from .models import (
     BatchState,
@@ -41,6 +42,7 @@ from .models import (
     ImmediateSettlement,
     ModelSet,
     NextBarFillModel,
+    NoInterest,
     confirm_fee,
     order_fee,
     slipped,
@@ -53,6 +55,9 @@ from .trade import Trade
 
 _MARKET = Order.Market
 _CLOSE = Order.Close
+# the buying-power models the array paths of phases 5 and 6 compute (a Reg T account computes
+# the oracle's cash check; what it refuses there goes order by order)
+_VECTOR_BUYING_POWER = (CompatCashBuyingPower, RegTMargin)
 
 # what ``_scheme_kind`` answers for each commission class: 0 the per-order path only, 1 the
 # base formulas (vectorised), 2 a scheme of its own ``_getcommission`` (called per order)
@@ -388,6 +393,49 @@ class BackBroker(BrokerBase):
         self._accruals = self._needs_accruals()
         self._refresh_cash_flags()
         return models
+
+    def set_margin(self, account: str = "reg_t", *, benchmarks=None, schedules=None, initial: float = 0.5,
+                   maintenance: float = 0.25, short_initial: float | None = None,
+                   short_maintenance: float | None = 0.30, margin_call: bool = True,
+                   cash_adjustment=None, benchmark_name: str = "") -> MarginLedger | None:
+        """The account of the run: ``"reg_t"`` (a margin account) or ``"cash"`` (the oracle).
+
+        ``"reg_t"`` swaps the buying power of every security without its own models for
+        ``RegTMargin`` (the oracle's cash check, then Reg T: an order the cash refuses is
+        financed while ``equity - initial margin`` stays non-negative, refused with the
+        cause ``reg_t_limit`` beyond), adds ``RegTMarginCall`` (maintenance 25 % long, 30 %
+        short; ``margin_call=False`` leaves it out) and, with ``benchmarks``
+        (``{currency: RateSeries | callable | float}``), ``MarginInterest`` on the debit
+        balances at ``schedules`` (default ``IBKR_PRO``). Without ``benchmarks`` a debit
+        costs nothing (the oracle). Returns the run's ``MarginLedger``, also
+        ``margin_report()``. Every other model of the default set is kept, so a run the
+        cash never refuses and never leaves in debit is the oracle's run, bit for bit.
+        Call it before ``run``.
+        """
+        if account == "cash":
+            models = self.models.replace(
+                buying_power=CompatCashBuyingPower(checksubmit=self.p.checksubmit, shortcash=self.p.shortcash),
+                margin_interest=NoInterest())
+            self._tw_margin_ledger = None
+            self.set_profile(models, margin_call=False)
+            return None
+        if account != "reg_t":
+            raise ValueError("account is 'reg_t' or 'cash'")
+        ledger = MarginLedger(currency=self.cashbook.account_currency, benchmark=benchmark_name)
+        bp = RegTMargin(initial, maintenance, short_initial, short_maintenance, ledger=ledger,
+                        checksubmit=self.models.buying_power.checksubmit,
+                        shortcash=getattr(self.models.buying_power, "shortcash", True))
+        interest = (MarginInterest(benchmarks, schedules, ledger=ledger, cash_adjustment=cash_adjustment)
+                    if benchmarks else NoInterest())
+        self.set_profile(self.models.replace(buying_power=bp, margin_interest=interest), margin_call=False)
+        self.margin_call_model = RegTMarginCall(ledger) if margin_call else None
+        self._tw_margin_ledger = ledger
+        return ledger
+
+    def margin_report(self) -> dict | None:
+        """The ``MarginLedger`` of ``set_margin("reg_t")`` as a dict (None for a cash account)."""
+        ledger = getattr(self, "_tw_margin_ledger", None)
+        return None if ledger is None else ledger.report()
 
     # -- currencies ---------------------------------------------------------------------
     def set_account_currency(self, currency: str) -> None:
@@ -1130,6 +1178,7 @@ class BackBroker(BrokerBase):
         orders = list(self.submitted)
         n_sec = len(market.length)
         sids, sizes, schemes, checks = [], [], [], []
+        margined = False       # a Reg T account (``set_margin``): its refusals take the per-order path
         for o in orders:
             et = o.exectype
             if o._tw_bracket is not None or o._tw_oco is not None or (et != _MARKET and et != _CLOSE):
@@ -1139,8 +1188,9 @@ class BackBroker(BrokerBase):
                 return False
             models = security.models
             bp = models.buying_power
-            if type(bp) is not CompatCashBuyingPower or type(models.fee) is not CommInfoFeeModel:
+            if type(bp) not in _VECTOR_BUYING_POWER or type(models.fee) is not CommInfoFeeModel:
                 return False
+            margined = margined or type(bp) is not CompatCashBuyingPower
             ci = o.comminfo
             if (not _scheme_kind(type(ci)) or not ci._stocklike or ci.p.leverage != 1.0
                     or security.properties.contract_multiplier != 1.0):
@@ -1174,6 +1224,9 @@ class BackBroker(BrokerBase):
             # to right; an order is refused when it leaves the running cash below zero
             running = np.add.accumulate(np.concatenate(((self.cash,), delta)))[1:]
             refused = (running < 0) & np.array(checks, dtype=bool) & priced
+        if margined and refused.any():
+            # what the cash refuses, the margin may finance: order by order (nothing touched)
+            return False
         self.submitted.clear()
         pending = self.pending
         notify = None if self._tw_quiet_orders else self.notify
@@ -1213,7 +1266,7 @@ class BackBroker(BrokerBase):
                     or ((slip.perc or slip.fixed) and slip.slip_open)
                     or type(models.settlement) is not ImmediateSettlement
                     or type(models.fee) is not CommInfoFeeModel
-                    or type(models.buying_power) is not CompatCashBuyingPower):
+                    or type(models.buying_power) not in _VECTOR_BUYING_POWER):
                 return False
             props = security.properties
             ci = o.comminfo

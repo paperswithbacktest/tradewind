@@ -56,7 +56,7 @@ from .typed import (
 
 ind = indicators  # backtrader's short alias
 
-__version__ = "0.0.8"
+__version__ = "0.0.9"
 
 __all__ = [
     "AlwaysOpen",
