@@ -3,6 +3,35 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## 0.0.9 (unreleased)
+
+Backtests: a new, opt-in margin account; the default (oracle) account is unchanged.
+
+### Added
+
+- `broker.set_margin("reg_t", benchmarks=..., schedules=...)` (`tradewind.margin`): a Reg T
+  margin account on top of the oracle's models. An order the cash check refuses -- a buy queued
+  ahead of the sale that funds it at the same open, a book above 100 % long -- is financed
+  while `equity − initial margin` stays non-negative (50 % long, 50 % short: buying power =
+  equity / 50 %, a short needing 150 %), the sales of the same batch counted; beyond, it is
+  refused with the cause `reg_t_limit`. Maintenance call at 25 % of the long value plus 30 % of
+  the short value (`RegTMarginCall`). A debit pays interest each calendar day at a reference
+  rate series plus the tiered spread of `IBKR_PRO` (IBKR Pro, USD and EUR, read on IB's public
+  page on 2026-12-10), ACT/360, floor 0.75 %, in the account currency (`MarginInterest`,
+  `MarginSchedule`, `RateSeries`). `broker.margin_report()`: the largest debit, the interest,
+  the days in debit, the orders financed, the Reg T refusals, the margin calls.
+- `set_margin("cash")` (`CashAccountBuyingPower`): a broker's cash account. The oracle, as
+  backtrader, carries the cash of a refused order in the batch's running cash, so one purchase
+  beyond the cash refuses every purchase behind it at the same open. Here only that order is
+  refused, whole (as at Interactive Brokers), each order after it is checked against the cash
+  really left, and the sales still queued at the same open are counted first, at the check
+  and at the fill. A run the oracle never refuses is the oracle's run bit for bit.
+  `set_margin("oracle")` restores the default account, carry included (the oracle tests
+  compare it to backtrader).
+- A run the cash check never refuses and never leaves in debit is the oracle's run bit for bit
+  under `set_margin("reg_t")` (`tests/test_margin.py`, long and long-short books on the array
+  paths).
+
 ## 0.0.8 (2026-12-10)
 
 Live paper trading only; backtests are unchanged.

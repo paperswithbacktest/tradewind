@@ -104,6 +104,54 @@ and fill at the next bar's open.
 `order_target_value` / `_percent` size the gap in the account currency, toward zero, in
 multiples of the security's `lot_size`.
 
+## A Reg T margin account on the oracle (`set_margin`)
+
+`MarginAccount` above replaces the whole profile. `broker.set_margin("reg_t", ...)` keeps every
+model of the default (oracle) set and changes only what the account lends:
+
+```python
+from tradewind.margin import RateSeries
+
+fed_funds = RateSeries(series_in_percent, percent=True)      # a daily pandas Series
+ledger = cerebro.broker.set_margin("reg_t", benchmarks={"USD": fed_funds})
+cerebro.run()
+cerebro.broker.margin_report()     # max_debit, interest, days_in_margin, refusals, margin_calls
+```
+
+- **Buying power** (`RegTMargin`): the oracle's cash check first. An order it accepts is
+  accepted as before. An order it refuses is **financed** when the account stays within
+  Reg T after it -- `cash + long − short − 50 % × long − 50 % × short ≥ 0`, i.e. buying power
+  = equity / 50 %, a short needing 150 % of its value -- counting the sales and buy-backs
+  still queued in the same batch, which fill at the same open. Beyond the limit it is refused
+  (`Margin`), counted with the cause `reg_t_limit`, and nothing is carried to the next orders.
+  A book 1.8× long passes; 2.5× is refused beyond 2×. Short sales are not refused at the
+  order (as in the oracle): the short rule acts through the limit and the maintenance call.
+- **Maintenance** (`RegTMarginCall`, phase 9): equity below 25 % of the long value plus 30 % of
+  the short value, at the close → every position cut pro rata (orders flagged
+  `info["margin_call"]`). A long book whose cash is not negative never calls.
+- **Interest** (`MarginInterest`): every negative cash balance pays, for each calendar day
+  until the next bar (a weekend pays three), the schedule's blended annual rate on the loan
+  divided by 360: `max(benchmark, 0) + spread` of each tier on the part of the loan in it,
+  floored at 0.75 %. `IBKR_PRO` holds Interactive Brokers' IBKR Pro tiers for USD and EUR
+  (read on [IB's page](https://www.interactivebrokers.com/en/trading/margin-rates.php) on
+  2026-12-10: USD +1.5 % to 100 000, +1 % to 1 000 000, +0.75 % to 50 000 000, +0.5 % above;
+  EUR +1.5 % to 90 000, +1 % to 900 000, +0.75 % to 44 000 000, +0.5 % above). The benchmark is
+  a series the caller passes: IB uses the effective federal funds rate for USD and the euro
+  short-term rate (EUR STR) for EUR. Without `benchmarks` a debit costs nothing. The interest is
+  charged in the account currency; credit balances earn nothing; borrow fees on shorts are
+  the shortable model's, unchanged.
+- **Parity**: a run the cash check never refuses and never leaves in debit is the oracle's
+  run bit for bit (the array paths stay on; a batch with a refusal goes order by order).
+
+`set_margin("cash")` gives a broker's cash account (`CashAccountBuyingPower`): the oracle's
+cash check without its deficit carry. The oracle, as backtrader, subtracts the cash of every
+order of a batch from the running cash, refused ones included, so one purchase beyond the cash
+refuses every purchase behind it; in the cash account only that order is refused, whole (as at
+Interactive Brokers, which does not cut an order down to the cash), each order after it is
+checked against the cash really left, and the sales still queued at the same open count first,
+at the check and at the fill. A run the oracle never refuses is the oracle's run bit for bit.
+`set_margin("oracle")` puts the default account back, carry included.
+
 ## Borrowing shares
 
 ```python

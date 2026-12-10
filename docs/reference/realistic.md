@@ -5,4 +5,6 @@ multi-currency account. Guide: [Realistic models and currencies](../realistic-mo
 
 ::: tradewind.realistic
 
+::: tradewind.margin
+
 ::: tradewind.cashbook
