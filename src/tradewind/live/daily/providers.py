@@ -8,11 +8,11 @@ pwb-toolbox on the Tradewind engine, one subprocess per strategy so that memory 
 after each and a strategy that exits hard does not take the run down; the environment that
 has pwb-toolbox is ``python`` (``pwb_worker.py`` is what it executes). Books are cached per
 day in ``cache_dir``: a second run of the same day (propose, then send) reuses them. With
-``fresh_prices="alphavantage"`` each strategy's price loads are completed up to the last
-close first (``fresh.py``); with ``"ibkr,alphavantage"`` the provider first collects the daily
-bars of every symbol the strategies are expected to load from IB, on one read-only connection
-of its own (``ib_prices.py``), and the strategies' workers read them from the session's cache,
-AlphaVantage giving the rest. A symbol still stale is listed per sleeve (``stale``,
+``fresh_prices`` each strategy's price loads are completed up to the last close first
+(``fresh.py``); with ``"ibkr"`` among them the provider first collects the daily bars of every
+symbol the strategies are expected to load from IB, on one read-only connection of its own
+(``ib_prices.py``), and the strategies' workers read them from the session's cache, the
+external daily-bars source listed, if any (``sources.py``), giving the rest. A symbol still stale is listed per sleeve (``stale``,
 ``stale_info``) and the books are kept; the runner decides what to do with it
 (``stale_symbol_policy``). With ``stale_symbol_policy: block`` it stops the run
 (``StaleData``), as before. A sleeve whose run fails is listed in ``errors``; under
@@ -50,7 +50,6 @@ from .books import SleeveBook, record_books
 from .meta import MetaPortfolio
 from .runner import StaleData
 
-FRESH_SOURCES = ("alphavantage", "ibkr", "kraken")
 DUMP_BEFORE_TIMEOUT = 60.0          # seconds: the worker's stacks are dumped this long before it is stopped
 
 
@@ -59,12 +58,19 @@ class DeadlinePassed(RuntimeError):
 
 
 def parse_sources(text: str | None) -> tuple[str, ...]:
-    """``"ibkr,alphavantage"`` -> ``("ibkr", "alphavantage")``: the fresh-price sources in the
-    order they are asked; ``""`` / ``"none"``: none. Raises ``ValueError`` on an unknown one."""
+    """``"ibkr,NAME"`` -> ``("ibkr", "NAME")``: the fresh-price sources in the order they are
+    asked; ``""`` / ``"none"``: none. ``ibkr`` and ``kraken`` are Tradewind's; any other name is
+    an external daily-bars source that must be installed (``sources.resolve``), one at most.
+    Raises ``ValueError`` on an unknown one."""
+    from .sources import BUILTIN_SOURCES, available, external
+
     items = tuple(x.strip().lower() for x in str(text or "").split(",") if x.strip() and x.strip().lower() != "none")
-    bad = [x for x in items if x not in FRESH_SOURCES]
+    known = (*BUILTIN_SOURCES, *available())
+    bad = [x for x in items if x not in known]
     if bad or len(set(items)) != len(items):
-        raise ValueError(f"fresh_prices is a list of {FRESH_SOURCES} (in the order they are asked), not {text!r}")
+        raise ValueError(f"fresh_prices is a list of {known} (in the order they are asked), not {text!r}"
+                         + (f"; {', '.join(bad)}: no such source is installed (sources.py)" if bad else ""))
+    external(items)
     return items
 
 
@@ -123,6 +129,10 @@ class EngineProvider:
 class PwbProvider:
     """Catalogue strategies through pwb-toolbox, one subprocess each (see the module doc)."""
 
+    #: the external daily-bars source listed in the fresh-price sources (``sources.py``), if any
+    source: str | None = None
+    source_label: str = "the daily-bars source"
+
     def __init__(self, meta: MetaPortfolio, cache_dir: str, *, python: str | None = None,
                  papers_dir: str | None = None, timeout: float | None = None, log=print,
                  fresh_prices: str | None = None, fresh_cache: str | None = None, ib: dict | None = None,
@@ -144,11 +154,18 @@ class PwbProvider:
         self.worker_logs: dict[str, str] = {}       # {slug: its worker's log}
         self.fresh_sources = parse_sources(fresh_prices if fresh_prices is not None else meta.fresh_prices)
         self.fresh_prices = ",".join(self.fresh_sources) or None
-        if "alphavantage" in self.fresh_sources:
-            from .fresh import KEY_ENV
+        # the external daily-bars source (sources.py): its name, how it is called, its own check
+        from .sources import external, label_of, resolve
 
-            if not os.environ.get(KEY_ENV):
-                raise RuntimeError(f"fresh prices from AlphaVantage need the key in {KEY_ENV}")
+        self.source = external(self.fresh_sources)
+        self.source_folders: dict[str, str] = {}
+        if self.source:
+            factory = resolve(self.source)
+            self.source_label = label_of(factory, self.source)
+            self.source_folders = dict(getattr(factory, "cache_folders", None) or {})
+            check = getattr(factory, "check", None)
+            if callable(check):
+                check()
         # the IB price connection: {host, port, client_id, account_client_id}; ib_factory(session,
         # cache, **ib) -> an object with collect({symbol: kind}) (tests); default IBDailyPrices
         self.ib = dict(ib or {})
@@ -255,7 +272,7 @@ class PwbProvider:
         """The IB pre-collection of ``session`` (once per session and provider): the union of
         the symbols the strategies are expected to load (``ib_prices.universe``) asked on one
         read-only connection, written to the session's cache. An IB that cannot be reached is
-        a warning: AlphaVantage then serves every symbol."""
+        a warning: the external source then serves every symbol."""
         if "ibkr" not in self.fresh_sources:
             return {}
         from .fresh import last_close_session
@@ -267,7 +284,8 @@ class PwbProvider:
         self._ib_session = session
         extra = sorted({"SPY"} | {sub.symbol for sub in self.meta.substitutes.values() if sub.kind == "etf"}
                        | set(self.meta.index_proxies.values()))
-        wanted = universe(self.fresh_cache, session, self.cache_dir, [s.slug for s in self.meta.sleeves], extra)
+        wanted = universe(self.fresh_cache, session, self.cache_dir, [s.slug for s in self.meta.sleeves], extra,
+                          folders=self.source_folders)
         t0 = time.perf_counter()
         try:
             if self.ib_factory is not None:
@@ -277,8 +295,8 @@ class PwbProvider:
                                           port=int(self.ib.get("port", 4002)), config=self.ib_config,
                                           account_client_id=self.ib.get("account_client_id"), log=self.log)
             self.ib_stats = dict(collector.collect(wanted))
-        except Exception as exc:  # noqa: BLE001 - AlphaVantage takes over, said in the warnings
-            msg = f"IB prices not collected ({type(exc).__name__}: {exc}): AlphaVantage serves every symbol"
+        except Exception as exc:  # noqa: BLE001 - the next source takes over, said in the warnings
+            msg = f"IB prices not collected ({type(exc).__name__}: {exc}): {self.source_label} serves every symbol"
             self.log(f"[prices] {msg}")
             self.warnings.append(msg)
             self.ib_stats = {"error": f"{type(exc).__name__}: {exc}"}
@@ -300,7 +318,8 @@ class PwbProvider:
         if self._kraken_session == session:
             return self.kraken_stats
         self._kraken_session = session
-        wanted = universe(self.fresh_cache, session, self.cache_dir, [s.slug for s in self.meta.sleeves])
+        wanted = universe(self.fresh_cache, session, self.cache_dir, [s.slug for s in self.meta.sleeves],
+                          folders=self.source_folders)
         try:
             collector = (self.kraken_factory(session, self.fresh_cache) if self.kraken_factory is not None
                          else KrakenDailyPrices(self.fresh_cache, session, log=self.log))
@@ -314,10 +333,10 @@ class PwbProvider:
 
     def price_report(self) -> dict:
         """Who served the fresh prices of the last ``books()`` (unique symbols over the
-        sleeves): IB, AlphaVantage, stale; and the IB collection's statistics."""
+        sleeves): IB, Kraken, the external source, stale; and the IB collection's statistics."""
         from .ib_prices import summarize
 
-        served: dict[str, set] = {"ibkr": set(), "kraken": set(), "alphavantage": set()}
+        served: dict[str, set] = {"ibkr": set(), "kraken": set(), **({self.source: set()} if self.source else {})}
         stale: set = set()
         fallbacks: dict[str, str] = {}
         cross: dict[str, dict] = {}
@@ -331,10 +350,10 @@ class PwbProvider:
             cross.update(fresh.get("crosscheck") or {})
             public.update(fresh.get("public") or {})
             public_alerts.update(fresh.get("public_alerts") or {})
-        out = summarize(served, stale)
+        out = summarize(served, stale, source=self.source, label=self.source_label)
         gaps = sorted((abs(v["gap"]), s) for s, v in cross.items() if isinstance(v.get("gap"), (int, float)))
         out.update(sources=list(self.fresh_sources), ib=dict(self.ib_stats), kraken=dict(self.kraken_stats),
-                   ib_fallbacks=len([s for s in fallbacks if s in served.get("alphavantage", set()) | stale]),
+                   ib_fallbacks=len([s for s in fallbacks if s in served.get(self.source or "", set()) | stale]),
                    crosscheck={"n": len(gaps), "max": (gaps[-1][1], gaps[-1][0]) if gaps else None,
                                "over_0.5%": [s for g, s in gaps if g > 0.005]},
                    public_series={s: {k: v.get(k) for k in ("source", "series", "status", "anchor", "last_after", "factor",
@@ -353,20 +372,21 @@ class PwbProvider:
 
     def _note_fresh(self, slug: str, fresh: dict) -> None:
         served = fresh.get("served") or {}
-        by = (f", {len(served.get('ibkr', []))} from IB, {len(served.get('alphavantage', []))} from AlphaVantage"
+        label = fresh.get("source_label") or self.source_label
+        by = (f", {len(served.get('ibkr', []))} from IB, {len(served.get(self.source or '', []))} from {label}"
               if served.get("ibkr") else "")
         msg = (f"[prices] {slug}: {fresh['filled']} symbol(s) completed to {fresh['last']} "
-               f"({fresh['requests']} AlphaVantage request(s){by}), largest gap of the chain factor "
+               f"({fresh['requests']} {label} request(s){by}), largest gap of the chain factor "
                f"{(fresh['max_spread'] or 0.0):.3%}")
         self.log(msg)
         if fresh.get("partial_last_bars"):
-            self.warnings.append(f"{slug}: the dataset's last bar differed from AlphaVantage's by more than "
+            self.warnings.append(f"{slug}: the dataset's last bar differed from {label}'s by more than "
                                  "0.5% (a partial bar, replaced): " + ", ".join(fresh["partial_last_bars"][:20]))
 
     def prices(self, symbols: list[str], start: str, end: str) -> dict[str, dict[str, tuple[float, float]]]:
         """Daily ``(open, close)`` of ``symbols`` from the PWB datasets, ``{symbol: {date: ...}}``
-        (the substitutes of indices that no sleeve holds); completed from AlphaVantage like the
-        strategies' loads when fresh prices are on."""
+        (the substitutes of indices that no sleeve holds); completed from the fresh-price sources
+        like the strategies' loads when fresh prices are on."""
         folder = os.path.join(self.cache_dir, "prices")
         os.makedirs(folder, exist_ok=True)
         out = os.path.join(folder, f"{'_'.join(symbols)}_{start}_{end}{'-fresh' if self.fresh_prices else ''}.json")
@@ -531,4 +551,4 @@ class ReplayProvider:
         return {slug: _cut(h, as_of, last_n) for slug, h in self.history.items()}
 
 
-__all__ = ["DUMP_BEFORE_TIMEOUT", "FRESH_SOURCES", "DeadlinePassed", "EngineProvider", "PwbProvider", "ReplayProvider", "parse_sources", "since_for"]
+__all__ = ["DUMP_BEFORE_TIMEOUT", "DeadlinePassed", "EngineProvider", "PwbProvider", "ReplayProvider", "parse_sources", "since_for"]

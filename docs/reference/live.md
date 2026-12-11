@@ -48,6 +48,8 @@ interface may change.
 
 ::: tradewind.live.daily.fresh
 
+::: tradewind.live.daily.sources
+
 ::: tradewind.live.daily.ib_prices
 
 ::: tradewind.live.daily.kraken_prices

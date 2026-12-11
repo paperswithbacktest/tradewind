@@ -1,22 +1,22 @@
 """Fresh daily bars from Interactive Brokers, collected once in the run's own process.
 
-With ``--fresh-prices ibkr,alphavantage`` the run asks IB first and AlphaVantage for what IB
-does not give, symbol by symbol. The strategies run in their own processes (``pwb_worker``);
+With ``--fresh-prices ibkr,NAME`` the run asks IB first and the external daily-bars source
+``NAME`` (``sources.py``) for what IB does not give, symbol by symbol. The strategies run in their own processes (``pwb_worker``);
 they never connect to IB. Before they run, the parent process (``PwbProvider``) opens **one**
 read-only connection on a client id kept for data (957 by default, never the account's), takes
 the union of the symbols the strategies are expected to load, asks one daily request per symbol
-and writes the answers to the session's price cache, next to AlphaVantage's::
+and writes the answers to the session's price cache, next to the external source's::
 
     CACHE/SESSION/IB_ADJUSTED_LAST/SYMBOL.json      stocks, ETFs, ADRs (SMART, USD)
     CACHE/SESSION/IB_MIDPOINT/SYMBOL.json           spot forex (IDEALPRO), in the book's direction
     CACHE/SESSION/IB_TRADES/SYMBOL.json             the indices SPX and VIX (CBOE): their real levels
 
-The workers read those files (``IBPriceCache``) and fall back on AlphaVantage for a symbol
+The workers read those files (``IBPriceCache``) and fall back on the next source for a symbol
 whose file is missing, says an error, or has no bar for the session.
 
 **What is asked.** Stocks: ``ADJUSTED_LAST`` (one request gives the day's close -- equal to
-the raw close -- and a history adjusted for splits and dividends, like AlphaVantage's
-``TIME_SERIES_DAILY_ADJUSTED``), ``endDateTime=""`` (the only end this type accepts), regular
+the raw close -- and a history adjusted for splits and dividends, like an adjusted daily
+series), ``endDateTime=""`` (the only end this type accepts), regular
 hours, over ``duration`` (3 months by default: the monthly datasets may end a month back, and
 the splice needs common days before their last bar). A share class is written with a space
 (``BRK.B`` -> ``BRK B``). Forex: ``MIDPOINT`` on IDEALPRO, IB's direction (``instruments.fx_pair``)
@@ -24,7 +24,7 @@ turned into the book's (``JPYUSD`` is ``1 / USD.JPY``; high and low swap); BRL, 
 ISK have no IDEALPRO pair and are never asked. Indices: ``TRADES`` on ``Index(SPX|VIX, CBOE)``.
 Crypto, rates and commodities: never IB.
 
-**Errors.** A symbol falls back on AlphaVantage on error 200 (no such contract -- with a
+**Errors.** A symbol falls back on the next source on error 200 (no such contract -- with a
 cached conId, the contract is qualified again once), 162 (no permission, no data; but a
 *pacing violation* is retried), 354, 10089, 10090, an empty answer, or a request still
 unanswered after its retries. Pacing: IB's 60-requests-in-10-minutes rule is for bars of 30
@@ -71,7 +71,7 @@ WHAT = {"equity": "ADJUSTED_LAST", "fx": "MIDPOINT", "index": "TRADES"}
 IB_INDICES = {"SPX": "CBOE", "VIX": "CBOE"}
 #: currencies IB never serves here (no IDEALPRO pair)
 NO_IB_CURRENCIES = frozenset({"BRL", "CLP", "IDR", "INR", "ISK"}) | frozenset(FX_UNAVAILABLE)
-#: error codes after which the symbol is left to AlphaVantage (162 only when it is not pacing)
+#: error codes after which the symbol is left to the next source (162 only when it is not pacing)
 FALLBACK_CODES = frozenset({162, 200, 354, 10089, 10090, 366, 321})
 #: informational codes (market data farm connections...)
 INFO_CODES = frozenset({2103, 2104, 2105, 2106, 2107, 2108, 2119, 2158})
@@ -141,7 +141,7 @@ def drop_unfinished(frame: pd.DataFrame | None, kind: str, session: str, fetched
 # --------------------------------------------------------------------------------------------- #
 def ib_kind(symbol: str, kind: str | None = None) -> str | None:
     """The kind IB serves ``symbol`` as (``equity``, ``fx``, ``index``), or None. ``kind`` is
-    the dataset's when known (an AlphaVantage cache folder); otherwise it is guessed from the
+    the dataset's when known (a price cache folder); otherwise it is guessed from the
     symbol (a pair against USD, SPX / VIX, a ticker of capital letters)."""
     if kind in ("crypto", "rates", "commodity"):
         return None
@@ -484,21 +484,20 @@ class IBDailyPrices:
         s = self.stats
         self.log(f"[prices] IB: {s['served']}/{s['asked']} symbol(s) in {s['seconds']:.0f} s "
                  f"({s['qualified']} contract(s) qualified in {s['seconds_qualify']:.0f} s, {s['conid_cache']} from the "
-                 f"conId cache, {s['retries']} retr{'y' if s['retries'] == 1 else 'ies'}); left to AlphaVantage: "
+                 f"conId cache, {s['retries']} retr{'y' if s['retries'] == 1 else 'ies'}); left to the next source: "
                  f"{s['fallback']}" + (f" {s['errors']}" if s["errors"] else "")
                  + (f"; {s['kept']} already in the cache" if s["kept"] else ""))
         return self.stats
 
 
 def universe(cache_dir: str, session: str, books_dir: str | None, slugs: list[str], extra: Sequence[str] = (),
-             sessions_back: int = 3) -> dict[str, str | None]:
+             sessions_back: int = 3, folders: dict[str, str] | None = None) -> dict[str, str | None]:
     """The symbols the strategies are expected to load at ``session``, ``{symbol: kind or
     None}``: what the last sessions' price caches hold (their folder says the kind), the feeds
     of each sleeve's last cached book (kind guessed), and ``extra`` (the substitutes)."""
     out: dict[str, str | None] = {}
     root = os.path.expanduser(cache_dir)
-    folders = {"TIME_SERIES_DAILY_ADJUSTED": "equity", "TIME_SERIES_DAILY": "equity", "FX_DAILY": "fx",
-               "DIGITAL_CURRENCY_DAILY": "crypto", "KRAKEN_OHLC": "crypto", **{v: k for k, v in FOLDERS.items()}}
+    folders = {**dict(folders or {}), "KRAKEN_OHLC": "crypto", **{v: k for k, v in FOLDERS.items()}}
     if os.path.isdir(root):
         days = sorted(d for d in os.listdir(root) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) and d <= session)
         for day in days[-sessions_back:]:
@@ -531,22 +530,26 @@ def universe(cache_dir: str, session: str, books_dir: str | None, slugs: list[st
     return out
 
 
-def summarize(served: dict[str, set], stale: set) -> dict:
-    """``{n, ibkr, kraken_served, alphavantage, public, stale, shares}`` over the unique symbols the
-    workers filled (``kraken``: crypto symbols served by Kraken's public data; ``public``: signal
+def summarize(served: dict[str, set], stale: set, source: str | None = None, label: str | None = None) -> dict:
+    """``{n, ibkr, kraken_served, SOURCE, public, stale, shares}`` over the unique symbols the
+    workers filled (``kraken``: crypto symbols served by Kraken's public data; ``SOURCE``: the
+    external daily-bars source, ``source`` and ``source_label`` say which; ``public``: signal
     series continued from a public daily source and current, ``public_prices.py``)."""
     ib = set(served.get("ibkr", set()))
     kr = set(served.get("kraken", set())) - ib
-    av = set(served.get("alphavantage", set())) - ib - kr
-    pub = set(served.get("public", set())) - ib - kr - av - set(stale)
-    every = ib | kr | av | pub | set(stale)
+    ext = set(served.get(source, set()) if source else set()) - ib - kr
+    pub = set(served.get("public", set())) - ib - kr - ext - set(stale)
+    every = ib | kr | ext | pub | set(stale)
     n = len(every)
 
     def share(x):
         return len(x) / n if n else math.nan
 
-    out = {"n": n, "ibkr": len(ib), "alphavantage": len(av), "stale": len(set(stale)),
-           "shares": {"ibkr": share(ib), "alphavantage": share(av), "stale": share(set(stale))}}
+    out = {"n": n, "ibkr": len(ib), "stale": len(set(stale)), "shares": {"ibkr": share(ib), "stale": share(set(stale))}}
+    if source:
+        out[source] = len(ext)
+        out["shares"][source] = share(ext)
+        out["source"], out["source_label"] = source, label or source
     if kr:
         out["kraken_served"] = len(kr)
         out["shares"]["kraken"] = share(kr)

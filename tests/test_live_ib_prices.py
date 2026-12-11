@@ -1,4 +1,4 @@
-"""Fresh prices from Interactive Brokers first, AlphaVantage after (tradewind.live.daily:
+"""Fresh prices from Interactive Brokers first, an external daily-bars source after (tradewind.live.daily:
 ib_prices, fresh, providers), without the network: a stub of ib_async's interface answers as
 the paper account did on 2026-11-21.
 
@@ -8,8 +8,8 @@ class with a space), indices as ``Index(.., CBOE)``, forex as IDEALPRO ``MIDPOIN
 the book's direction, BRL and the other non-deliverable currencies never asked; error 162
 (no permission), 200, 354 written as a fallback, a pacing violation and an unanswered request
 retried with a backoff; the conIds kept and reused, a stale one qualified again; the day's bar
-kept only after the close plus the grace, for IB's bars and AlphaVantage's alike; the workers'
-loads served by IB first, by AlphaVantage for the rest (an error file, a missing file, a bar
+kept only after the close plus the grace; the workers'
+loads served by IB first, by the external source for the rest (an error file, a missing file, a bar
 not final), an index by its IB levels with no proxy, the two sources compared when both are at
 hand; the provider collects once before the strategies and reports who served what.
 """
@@ -27,9 +27,9 @@ import pandas as pd
 import pytest
 
 from tradewind.live.adapter import AdapterError
-from tradewind.live.daily import MetaPortfolio, PwbProvider, Sleeve
+from tradewind.live.daily import MetaPortfolio, PwbProvider, Sleeve, sources
 from tradewind.live.daily.books import SleeveBook
-from tradewind.live.daily.fresh import AlphaVantage, FetchError, FreshPrices
+from tradewind.live.daily.fresh import FreshPrices
 from tradewind.live.daily.ib_prices import (
     IBDailyPrices,
     IBDataConfig,
@@ -44,9 +44,17 @@ from tradewind.live.daily.ib_prices import (
 from tradewind.live.daily.providers import parse_sources
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_live_fresh import DAYS, KEY, SPY, FakeAPI, av_equity, price_path, pwb_rows, sessions
+from memory_source import MemorySource, factory_of, rates
+from memory_source import bars as daily_bars
+from test_live_fresh import DAYS, SPY, price_path, pwb_rows, sessions
 
 SESSION = "2026-11-18"                          # a Wednesday
+
+
+@pytest.fixture(autouse=True)
+def _no_source_left(monkeypatch):
+    """The sources registered by a test are forgotten after it."""
+    monkeypatch.setattr(sources, "_registered", {})
 AFTER = _dt.datetime(2026, 11, 18, 22, 40, tzinfo=_dt.timezone.utc).timestamp()   # 17:40 New York
 DURING = _dt.datetime(2026, 11, 18, 21, 5, tzinfo=_dt.timezone.utc).timestamp()   # 16:05: not final
 
@@ -177,9 +185,11 @@ def test_what_is_asked_for_which_symbol():
     assert ib_local("EURUSD", "fx")["what"] == "MIDPOINT" and not ib_local("EURUSD", "fx")["invert"]
     assert ib_local("VIX", "index") == {"sec": "IND", "symbol": "VIX", "exchange": "CBOE", "what": "TRADES",
                                         "invert": False}
-    assert parse_sources("ibkr,alphavantage") == ("ibkr", "alphavantage") and parse_sources("none") == ()
+    assert parse_sources("ibkr,kraken") == ("ibkr", "kraken") and parse_sources("none") == ()
     with pytest.raises(ValueError):
         parse_sources("yahoo")
+    sources.register("memory", factory_of(MemorySource()))
+    assert parse_sources("ibkr,memory") == ("ibkr", "memory")
 
 
 def test_the_days_bar_is_final_after_the_close_and_the_grace():
@@ -314,29 +324,29 @@ def write_ib(tmp_path, folder, sym, closes, *, fetched=AFTER, kind="equity", err
     (path / f"{sym}.json").write_text(json.dumps(payload))
 
 
-def fresh(tmp_path, api, sources=("ibkr", "alphavantage"), **kw):
+def fresh(tmp_path, api, names=("ibkr", "memory"), **kw):
     logs: list[str] = []
-    f = FreshPrices.from_env(str(tmp_path / "prices"), SESSION, log=logs.append, strict=False, sources=sources,
-                             key=KEY, get=api, sleep=lambda s: None, **kw)
+    sources.register("memory", factory_of(api))
+    f = FreshPrices.from_env(str(tmp_path / "prices"), SESSION, log=logs.append, strict=False, sources=names,
+                             public=False, **kw)
     f.logs = logs  # type: ignore[attr-defined]
     return f
 
 
-def test_ib_serves_first_and_alphavantage_the_rest(tmp_path):
+def test_ib_serves_first_and_the_external_source_the_rest(tmp_path):
     closes = {s: price_path(DAYS, 50.0 + i, 10 + i) for i, s in enumerate(("AAA", "BBB", "CCC", "DDD"))}
     write_ib(tmp_path, "IB_ADJUSTED_LAST", "SPY", SPY)
     write_ib(tmp_path, "IB_ADJUSTED_LAST", "AAA", closes["AAA"])
     write_ib(tmp_path, "IB_ADJUSTED_LAST", "BBB", closes["BBB"], error="No market data permissions")
     write_ib(tmp_path, "IB_ADJUSTED_LAST", "CCC", closes["CCC"], fetched=DURING)    # its last bar not final
-    api = FakeAPI({s: av_equity(c) for s, c in closes.items()})
+    api = MemorySource({s: daily_bars(c) for s, c in closes.items()})
     f = fresh(tmp_path, api)
     frame = pd.concat([pwb_rows(s, c, "2026-10-30") for s, c in closes.items()], ignore_index=True)
     out = f.extend("paperswithbacktest/Stocks-Daily-Price", frame)
     assert set(out.groupby("symbol")["date"].max().astype(str)) == {SESSION}
-    asked = sorted(u.split("symbol=")[1].split("&")[0] for u in api.urls)
-    assert asked == ["BBB", "CCC", "DDD"]                                # neither SPY nor AAA went to AlphaVantage
+    assert sorted(api.asked) == ["BBB", "CCC", "DDD"]                    # neither SPY nor AAA went to the source
     summary = f.summary()
-    assert summary["served"] == {"ibkr": ["AAA", "SPY"], "alphavantage": ["BBB", "CCC", "DDD"]}
+    assert summary["served"] == {"ibkr": ["AAA", "SPY"], "memory": ["BBB", "CCC", "DDD"]}
     assert "IB error 162" in summary["ib_fallbacks"]["BBB"] and "no final bar" in summary["ib_fallbacks"]["CCC"]
     assert summary["ib_fallbacks"]["DDD"] == "not collected from IB"
     aaa = out[out["symbol"] == "AAA"].set_index(out[out["symbol"] == "AAA"]["date"].astype(str))["close"]
@@ -346,96 +356,81 @@ def test_ib_serves_first_and_alphavantage_the_rest(tmp_path):
 def test_ib_alone_leaves_the_rest_stale(tmp_path):
     write_ib(tmp_path, "IB_ADJUSTED_LAST", "SPY", SPY)
     closes = price_path(DAYS, 50.0, 10)
-    api = FakeAPI({})
-    f = fresh(tmp_path, api, sources=("ibkr",))
+    api = MemorySource({})
+    f = fresh(tmp_path, api, names=("ibkr",))
     f.extend("paperswithbacktest/Stocks-Daily-Price", pwb_rows("ZZZ", closes, "2026-10-30"))
-    assert not api.urls and f.stale_info["ZZZ"]["cause"] == "fetch_error"
-    assert "alphavantage is not in --fresh-prices" in f.stale["ZZZ"]
+    assert not api.asked and f.stale_info["ZZZ"]["cause"] == "fetch_error" and f.client is None
+    assert "no daily-bars source is in --fresh-prices" in f.stale["ZZZ"]
 
 
 def test_an_index_takes_ibs_levels_without_a_proxy(tmp_path):
     write_ib(tmp_path, "IB_ADJUSTED_LAST", "SPY", SPY)
     vix = price_path(DAYS, 20.0, 6)
     write_ib(tmp_path, "IB_TRADES", "VIX", vix, kind="index")
-    api = FakeAPI({})
+    api = MemorySource({})
     f = fresh(tmp_path, api, proxies={"VIX": "VIXY"})                  # VIXY is not chained: not needed
     rows = pwb_rows("VIX", vix, "2026-10-30")
     out = f.extend("paperswithbacktest/Indices-Daily-Price", rows)
     last = out.sort_values("date").iloc[-1]
     assert str(last["date"]) == SESSION and last["close"] == pytest.approx(vix[SESSION])
-    assert f.splices["VIX"].source == "IB index" and not f.stale and not api.urls
+    assert f.splices["VIX"].source == "IB index" and not f.stale and not api.asked
     assert f.served["VIX"] == "ibkr"
 
 
-def test_forex_falls_back_on_alphavantage_until_the_subscription_is_active(tmp_path):
+def test_forex_falls_back_on_the_external_source_until_the_subscription_is_active(tmp_path):
     write_ib(tmp_path, "IB_ADJUSTED_LAST", "SPY", SPY)
     eur = price_path(DAYS, 1.15, 8)
     write_ib(tmp_path, "IB_MIDPOINT", "EURUSD", eur, kind="fx",
              error="No market data permissions for IDEALPRO CASH")
-    fx = {"Time Series FX (Daily)": {d: {"1. open": str(r), "2. high": str(r), "3. low": str(r), "4. close": str(r)}
-                                     for d, r in eur.items()}}
-    api = FakeAPI({"EURUSD": fx})
+    api = MemorySource({"EURUSD": rates(eur)})
     f = fresh(tmp_path, api)
     out = f.extend("paperswithbacktest/Forex-Daily-Price", pwb_rows("EURUSD", eur, "2026-10-30"))
-    assert str(out["date"].max()) == SESSION and f.served["EURUSD"] == "alphavantage"
+    assert str(out["date"].max()) == SESSION and f.served["EURUSD"] == "memory"
     # once IDEAL FX is shared with the paper user, the same run serves it from IB
     write_ib(tmp_path, "IB_MIDPOINT", "EURUSD", eur, kind="fx")
-    api2 = FakeAPI({})
+    api2 = MemorySource({})
     f2 = fresh(tmp_path, api2)
     f2.extend("paperswithbacktest/Forex-Daily-Price", pwb_rows("EURUSD", eur, "2026-10-30"))
-    assert f2.served["EURUSD"] == "ibkr" and not api2.urls
+    assert f2.served["EURUSD"] == "ibkr" and not api2.asked
 
 
 def test_the_two_sources_are_compared_when_both_are_at_hand(tmp_path):
     write_ib(tmp_path, "IB_ADJUSTED_LAST", "SPY", SPY)
     closes = price_path(DAYS, 100.0, 12)
-    ib = dict(closes, **{SESSION: closes[SESSION] * 1.01})            # IB's final close, AV's provisional one
+    ib = dict(closes, **{SESSION: closes[SESSION] * 1.01})            # IB's final close, the other's provisional one
     write_ib(tmp_path, "IB_ADJUSTED_LAST", "ABBV", ib)
-    client = AlphaVantage(str(tmp_path / "prices"), SESSION, key=KEY, get=FakeAPI({"ABBV": av_equity(closes)}),
-                          sleep=lambda s: None, wall=lambda: AFTER)
-    client.daily("equity", "ABBV")                                     # an earlier run left it in the cache
-    f = fresh(tmp_path, FakeAPI({}))
+    api = MemorySource({}, at_hand={"ABBV": daily_bars(closes)})      # an earlier run left it in the cache
+    f = fresh(tmp_path, api)
     f.extend("paperswithbacktest/Stocks-Daily-Price", pwb_rows("ABBV", closes, "2026-10-30"))
     cross = f.summary()["crosscheck"]["ABBV"]
-    assert cross["date"] == SESSION and cross["gap"] == pytest.approx(0.01, abs=1e-4)
-    assert any("ABBV: IB" in x and "+1.00%" in x for x in f.logs)
+    assert cross["date"] == SESSION and cross["gap"] == pytest.approx(0.01, abs=1e-4) and not api.asked
+    assert cross["source"] == pytest.approx(closes[SESSION])
+    assert any("ABBV: IB" in x and "against the memory source" in x and "+1.00%" in x for x in f.logs)
 
 
-def test_alphavantages_bar_follows_the_same_rule(tmp_path):
-    closes = price_path(DAYS, 100.0, 13)
-    api = FakeAPI({"ESTC": av_equity(closes)})
-    now = [DURING]
-    c = AlphaVantage(str(tmp_path / "prices"), SESSION, key=KEY, get=api, sleep=lambda s: None, wall=lambda: now[0])
-    path = tmp_path / "prices" / SESSION / "TIME_SERIES_DAILY_ADJUSTED" / "ESTC.json"
-    first = c.daily("equity", "ESTC")
-    os.utime(path, (DURING, DURING))                                   # written at 16:05 New York
-    first = c.daily("equity", "ESTC")
-    assert first["date"].iloc[-1] < SESSION and len(api.urls) == 1    # the provisional bar is not taken
-    now[0] = AFTER
-    again = c.daily("equity", "ESTC")
-    assert again["date"].iloc[-1] == SESSION and len(api.urls) == 2   # asked again once final
-    # av_equity: 120 (fresh_close_grace): read at 16:40 New York, AlphaVantage's bar is not taken
-    f = FreshPrices.from_env(str(tmp_path / "p2"), SESSION, strict=False, key=KEY, get=api, sleep=lambda s: None,
-                             grace={"av_equity": 120}, wall=lambda: AFTER - 3600)
-    assert f.client.grace == {"equity": 120} and f.ib is None
-    assert f.client.daily("equity", "ESTC")["date"].iloc[-1] < SESSION
-    with pytest.raises(FetchError):
-        AlphaVantage(str(tmp_path / "p3"), SESSION, key="", get=api).daily("equity", "ESTC")
+def test_the_source_gets_the_whole_grace_table(tmp_path):
+    api = MemorySource({})
+    f = fresh(tmp_path, api, names=("memory",), grace={"equity": 15, "source_equity": 120})
+    factory = sources.resolve("memory")
+    assert factory.kwargs["grace"] == {"equity": 15, "source_equity": 120} and f.ib is None
+    assert factory.kwargs["cache_dir"] == str(tmp_path / "prices") and factory.kwargs["session"] == SESSION
 
 
 # -- the provider -----------------------------------------------------------------------------------------
 def test_the_provider_collects_once_before_the_strategies(tmp_path, monkeypatch):
-    monkeypatch.setenv("ALPHAVANTAGE_API_KEY", KEY)
+    factory = factory_of(MemorySource())
+    factory.cache_folders = {"MEMORY_DAILY": "equity"}                   # the source's own cache folders
+    sources.register("memory", factory)
     (tmp_path / "s.py").write_text("")
-    meta = MetaPortfolio([Sleeve("s1", 1.0, path=str(tmp_path / "s.py"))], fresh_prices="ibkr,alphavantage",
+    meta = MetaPortfolio([Sleeve("s1", 1.0, path=str(tmp_path / "s.py"))], fresh_prices="ibkr,memory",
                          substitutes={"VIX": "VIXY"})
     books = tmp_path / "run" / "books"
     old = books / "2026-11-17-fresh"
     old.mkdir(parents=True)
     prev = SleeveBook("2026-11-17", 100.0, close={"AAPL": 1.0, "EURUSD": 1.1, "VIX": 20.0, "GC1": 2000.0})
     (old / "s1.json").write_text(json.dumps({"books": [prev.to_dict()]}))
-    (tmp_path / "run" / "prices" / "2026-11-17" / "TIME_SERIES_DAILY_ADJUSTED").mkdir(parents=True)
-    (tmp_path / "run" / "prices" / "2026-11-17" / "TIME_SERIES_DAILY_ADJUSTED" / "HD.json").write_text("{}")
+    (tmp_path / "run" / "prices" / "2026-11-17" / "MEMORY_DAILY").mkdir(parents=True)
+    (tmp_path / "run" / "prices" / "2026-11-17" / "MEMORY_DAILY" / "HD.json").write_text("{}")
     calls: list = []
     order: list[str] = []
 
@@ -457,7 +452,7 @@ def test_the_provider_collects_once_before_the_strategies(tmp_path, monkeypatch)
         with open(cmd[cmd.index("-m") + 3], "w") as fh:
             json.dump({"books": [book.to_dict()], "fresh": {
                 "filled": 2, "last": SESSION, "requests": 1, "max_spread": 0.0,
-                "served": {"ibkr": ["AAPL", "SPY"], "alphavantage": ["EURUSD"]}, "stale": {"KVUE": "x"},
+                "served": {"ibkr": ["AAPL", "SPY"], "memory": ["EURUSD"]}, "stale": {"KVUE": "x"},
                 "ib_fallbacks": {"EURUSD": "IB error 162"}, "crosscheck": {}}}, fh)
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -472,9 +467,10 @@ def test_the_provider_collects_once_before_the_strategies(tmp_path, monkeypatch)
     assert wanted["HD"] == "equity" and wanted["AAPL"] is None and wanted["SPY"] == "equity"
     assert wanted["VIXY"] == "equity" and "VIX" in wanted and "GC1" in wanted   # GC1: skipped by ib_kind
     conf = json.loads(seen["cmd"][seen["cmd"].index("--fresh-config") + 1])
-    assert conf["sources"] == ["ibkr", "alphavantage"]
+    assert conf["sources"] == ["ibkr", "memory"]
     report = provider.price_report()
-    assert report["n"] == 4 and report["ibkr"] == 2 and report["alphavantage"] == 1 and report["stale"] == 1
+    assert report["n"] == 4 and report["ibkr"] == 2 and report["memory"] == 1 and report["stale"] == 1
+    assert report["source"] == "memory" and report["source_label"] == "the memory source"
     assert report["ib"]["served"] == 3
     provider.books(SESSION, 2)                                          # cached books, collected once
     assert order.count("ib") == 1
@@ -482,9 +478,9 @@ def test_the_provider_collects_once_before_the_strategies(tmp_path, monkeypatch)
         PwbProvider(meta, str(books), ib={"client_id": 951, "account_client_id": 951})
 
 
-def test_an_unreachable_ib_leaves_every_symbol_to_alphavantage(tmp_path, monkeypatch):
-    monkeypatch.setenv("ALPHAVANTAGE_API_KEY", KEY)
-    meta = MetaPortfolio([Sleeve("s1", 1.0)], fresh_prices="ibkr,alphavantage")
+def test_an_unreachable_ib_leaves_every_symbol_to_the_external_source(tmp_path, monkeypatch):
+    sources.register("memory", factory_of(MemorySource()))
+    meta = MetaPortfolio([Sleeve("s1", 1.0)], fresh_prices="ibkr,memory")
 
     class Down:
         def __init__(self, *a, **kw):
@@ -496,14 +492,14 @@ def test_an_unreachable_ib_leaves_every_symbol_to_alphavantage(tmp_path, monkeyp
     provider = PwbProvider(meta, str(tmp_path / "books"), log=lambda *a: None, ib_factory=Down)
     stats = provider.collect_ib(SESSION)
     assert "ConnectionRefusedError" in stats["error"]
-    assert provider.warnings and "AlphaVantage serves every symbol" in provider.warnings[0]
+    assert provider.warnings and "the memory source serves every symbol" in provider.warnings[0]
 
 
 def test_the_meta_portfolio_options_of_ib_prices():
-    m = MetaPortfolio([Sleeve("a", 1.0)], fresh_prices=["ibkr", "alphavantage"], fresh_close_grace={"av_equity": 90},
+    m = MetaPortfolio([Sleeve("a", 1.0)], fresh_prices=["ibkr", "Memory"], fresh_close_grace={"source_equity": 90},
                       fresh_ib={"client_id": 958, "concurrency": 20})
-    assert m.fresh_prices == "ibkr,alphavantage"
-    assert m.fresh_config()["sources"] == ["ibkr", "alphavantage"] and m.fresh_config()["grace"] == {"av_equity": 90.0}
+    assert m.fresh_prices == "ibkr,memory"
+    assert m.fresh_config()["sources"] == ["ibkr", "memory"] and m.fresh_config()["grace"] == {"source_equity": 90.0}
     for bad in ({"fresh_ib": {"clientid": 1}}, {"fresh_ib": {"concurrency": 0}}, {"fresh_close_grace": {"fx": -1}}):
         with pytest.raises(ValueError):
             MetaPortfolio([Sleeve("a", 1.0)], **bad)
@@ -513,11 +509,15 @@ def test_the_meta_portfolio_options_of_ib_prices():
 def test_the_report_says_who_served_the_prices():
     from tradewind.live.daily.session import prices_line
 
-    p = {"sources": ["ibkr", "alphavantage"], "n": 1224, "ibkr": 1199, "alphavantage": 21, "stale": 4,
-         "shares": {"ibkr": 1199 / 1224, "alphavantage": 21 / 1224, "stale": 4 / 1224},
+    p = {"sources": ["ibkr", "memory"], "n": 1224, "ibkr": 1199, "memory": 21, "stale": 4,
+         "source": "memory", "source_label": "Memory",
+         "shares": {"ibkr": 1199 / 1224, "memory": 21 / 1224, "stale": 4 / 1224},
          "ib": {"asked": 1203, "served": 1199, "seconds": 41.2}}
-    assert prices_line(p) == ("fresh prices (ibkr,alphavantage): 1224 symbol(s), IB 1199 (98.0%), AlphaVantage 21 "
+    assert prices_line(p) == ("fresh prices (ibkr,memory): 1224 symbol(s), IB 1199 (98.0%), Memory 21 "
                               "(1.7%), stale 4 (0.3%); IB collection 41 s (1199/1203 asked)")
+    ib_only = {k: v for k, v in p.items() if k not in ("source", "source_label", "memory")}
+    assert prices_line(dict(ib_only, sources=["ibkr"])).startswith("fresh prices (ibkr): 1224 symbol(s), IB 1199 "
+                                                                  "(98.0%), stale 4")
     down = dict(p, ib={"error": "ConnectionRefusedError: refused"})
     assert prices_line(down).endswith("; IB not reached: ConnectionRefusedError: refused")
 

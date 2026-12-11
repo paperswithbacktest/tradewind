@@ -32,10 +32,11 @@ it is, its ``leverage_meta`` column giving the leverage. YAML / JSON carry the o
     borrow_check: false        # IBKR account: check the shortable tick of every short (read-only)
     borrow_source: auto        # the shorts' fee and availability: auto (hub, then IB), hub, ib, none
     borrow_fee_alert: 1.0      # % a year: a fee at or above it flags the short as hard to borrow
-    fresh_prices: ibkr,alphavantage  # complete the monthly price datasets up to the last close:
-                               #   IB first (ib_prices.py), AlphaVantage for the rest; or alphavantage
+    fresh_prices: ibkr         # complete the monthly price datasets up to the last close:
+                               #   IB first (ib_prices.py); ibkr,NAME: an external daily-bars
+                               #   source NAME for the rest (a plugin: sources.py)
     fresh_close_grace:         # minutes after the close before the day's bar is taken (both
-      equity: 15               #   sources; av_equity / av_fx: AlphaVantage's alone)
+      equity: 15               #   sources; source_equity / source_fx: the external one's alone)
       fx: 15
     fresh_ib:                  # the IB price connection (read-only, its own client id)
       client_id: 957           #   never the account's; concurrency 40, timeout 90, duration "3 M"
@@ -121,8 +122,8 @@ class MetaPortfolio:
     papers_dir: str = "~/dev/pwb/papers"
     python: str = ""
     exclude_symbols: list[str] = field(default_factory=list)
-    fresh_prices: str = ""              # "alphavantage", "ibkr,alphavantage": the loads completed to the last close
-    fresh_close_grace: dict = field(default_factory=dict)  # {equity, fx, index, crypto, av_equity, av_fx: minutes}
+    fresh_prices: str = ""              # "ibkr", "ibkr,NAME" (sources.py): the loads completed to the last close
+    fresh_close_grace: dict = field(default_factory=dict)  # {equity, fx, index, crypto, source_equity, source_fx: minutes}
     fresh_ib: dict = field(default_factory=dict)            # ib_prices.IBDataConfig: client_id, concurrency...
     substitutes: dict = field(default_factory=dict)     # {index: Substitute | "ETF" | {...} | None}
     indices: list[str] = field(default_factory=list)   # more symbols that are indices (not tradable)
@@ -248,7 +249,7 @@ class MetaPortfolio:
         """What the strategies' workers need to complete their prices (``pwb_worker.py``)."""
         return {"strict": self.stale_symbol_policy == "block", "tolerance": dict(self.fresh_price_tolerance),
                 "proxies": self.index_proxies, "approximate": list(self.fresh_index_proxy_approximate),
-                "sources": [x for x in self.fresh_prices.split(",") if x] or ["alphavantage"],
+                "sources": [x for x in self.fresh_prices.split(",") if x],
                 "grace": dict(self.fresh_close_grace), "public": bool(self.fresh_public_series)}
 
     def is_index(self, symbol: str) -> bool:

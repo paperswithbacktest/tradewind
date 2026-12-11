@@ -3,6 +3,39 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## 0.1.0 (unreleased)
+
+Live daily run: the fresh prices' external daily-bars source becomes a plugin. Tradewind no
+longer ships a commercial data client; backtests are unchanged.
+
+### Changed (breaking)
+
+- The external daily-bars client that `tradewind.live.daily.fresh` shipped is removed, with its
+  environment variables. A source is now a separate package implementing
+  `tradewind.live.daily.sources.DailySource`, found by the name `fresh_prices` /
+  `--fresh-prices` lists: an entry point of the group `tradewind.price_sources`, or
+  `TRADEWIND_PRICE_SOURCE=NAME=package.module:Factory`. A name no installed source has is
+  refused before anything runs. **Migrating**: install the package that provides your source
+  in the run's environment (and in the strategies' `python` if it is another one); the
+  `fresh_prices` value, the source's own environment variables and its cache stay as they
+  were, and the run serves the same bars.
+- `fresh_prices` has no default source any more (it was the removed client): without an
+  external source, the symbols IB, Kraken and the public series do not serve stay stale.
+- `fresh_close_grace`: the keys for the external source alone are `source_equity` /
+  `source_fx` (`sources.source_grace`); a source package may keep reading its former keys.
+- `FreshPrices(client=None)` is valid (no external source); `FreshPrices.av` is removed. The
+  worker summary has `source` and `source_label`; `crosscheck` entries name the other close
+  `source`. `ib_prices.summarize(served, stale, source=, label=)` and `universe(folders=)`
+  take the external source's name, label and cache folders; `providers.FRESH_SOURCES` is
+  removed (`sources.BUILTIN_SOURCES`, `sources.available()`).
+- `corporate.PWB_LISTING_STATUS` is `Stocks-Daily-ListingStatus`; another repository with the
+  same columns: `pwb_corporate_actions(listing_dataset=)` or `TRADEWIND_LISTING_STATUS_DATASET`.
+
+### Added
+
+- `tradewind.live.daily.sources`: `DailySource`, `FetchError`, `register`, `resolve`,
+  `available`, `external`, `source_grace`.
+
 ## 0.0.9 (unreleased)
 
 Backtests: a new, opt-in margin account; the default (oracle) account is unchanged.

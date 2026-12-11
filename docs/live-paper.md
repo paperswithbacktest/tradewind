@@ -71,7 +71,7 @@ worker_timeout_minutes: 45     # one sleeve's worker is stopped after this: the 
 session_deadline_minutes: 180  # the sleeves not run by then are in error without running (0: none)
 out_of_universe_policy: no_new # a name held outside a point-in-time universe: never bought live; follow
 universe_max_age_days: 35  # alert universe_age when the point-in-time universe ends longer ago than this
-fresh_prices: ibkr,alphavantage    # IB first, AlphaVantage for the rest ("Fresh prices")
+fresh_prices: ibkr                 # IB first; ibkr,NAME: an external source for the rest ("Fresh prices")
 fresh_close_grace: {equity: 15, fx: 15}   # minutes after the close before the day's bar is taken
 fresh_ib: {client_id: 957}  # the read-only price connection: never the account's client id
 fresh_price_tolerance: {}  # by kind (equity, fx, fx_minor, crypto, index) or symbol ("Fresh prices")
@@ -356,10 +356,10 @@ report gives in the JSON (`rebate_rate`) but does not net.
 
 ```bash
 # after the US close (22:00 Paris); the monthly datasets completed to the close (below)
-export ALPHAVANTAGE_API_KEY=...
-python -m tradewind.live.daily --meta meta.yaml --dir ~/pwb-paper --broker ibkr --propose --fresh-prices ibkr,alphavantage
+python -m tradewind.live.daily --meta meta.yaml --dir ~/pwb-paper --broker ibkr --propose --fresh-prices ibkr
 # read ~/pwb-paper/orders/DATE.md, then
-python -m tradewind.live.daily --meta meta.yaml --dir ~/pwb-paper --broker ibkr --send --fresh-prices ibkr,alphavantage
+python -m tradewind.live.daily --meta meta.yaml --dir ~/pwb-paper --broker ibkr --send --fresh-prices ibkr
+# with an external daily-bars source installed ("External daily-bars sources"): --fresh-prices ibkr,NAME
 ```
 
 The second command reuses the books computed by the first (`books/DATE/`). The strategies
@@ -406,12 +406,38 @@ started stays `sending`, to be checked at the broker by hand.
 ## Fresh prices
 
 The PWB daily price datasets are refreshed **once a month**, and the run refuses data more
-than 4 days older than the last session. `--fresh-prices ibkr,alphavantage` (or
-`fresh_prices: ibkr,alphavantage` in the meta-portfolio file; `alphavantage` alone still
-works) completes them up to the last close before the strategies compute their signals. Each
-strategy's price loads (`load_dataset` and so `get_pricing`) get the bars that come after the
-dataset's last day, only for the symbols that strategy loads: IB's when the run has them,
-AlphaVantage's otherwise, symbol by symbol.
+than 4 days older than the last session. `--fresh-prices ibkr` (or `fresh_prices: ibkr` in
+the meta-portfolio file; `ibkr,NAME` with an external daily-bars source `NAME`, below; `kraken`
+for crypto) completes them up to the last close before the strategies compute their signals.
+Each strategy's price loads (`load_dataset` and so `get_pricing`) get the bars that come after
+the dataset's last day, only for the symbols that strategy loads: IB's when the run has them,
+the external source's otherwise, symbol by symbol.
+
+### External daily-bars sources
+
+Tradewind ships no commercial data source. A source is a separate package that implements
+`tradewind.live.daily.sources.DailySource` (`daily`, `cached`, `listing`, with a `name`, a
+`label` and a request count) and is found by its name, the one `fresh_prices` lists:
+
+| how | |
+|---|---|
+| entry point | the package declares `[project.entry-points."tradewind.price_sources"] NAME = "package.module:Factory"`: installing it in the run's environment (and in the strategies' `python`, when it is another one) is enough |
+| environment | `TRADEWIND_PRICE_SOURCE=NAME=package.module:Factory` (several separated by commas); it wins over an entry point of the same name and is inherited by the strategies' workers |
+| in the process | `tradewind.live.daily.sources.register(NAME, factory)` (tests) |
+
+The factory is called `factory(cache_dir, session, log=..., grace=fresh_close_grace)` in each
+strategy's process; an optional `factory.check()` is called once by the run before any
+strategy, and stops it when the source cannot work (its credentials are missing). The source
+reads its own credentials and settings from its own environment variables: Tradewind never
+sees them. A name that no installed source has is refused before anything runs. One external
+source at most; without one, the symbols IB, Kraken and the public series do not serve stay
+stale (cause `no_source` / `fetch_error`).
+
+**From 0.0.x.** The client that 0.0.x shipped in `fresh.py` now lives in its own package;
+install it in the run's environment and keep the same `--fresh-prices` / `fresh_prices` value
+and the same environment variables: the run serves the same bars, with the same cache.
+`fresh_close_grace` keys meant for the external source alone are now `source_equity` /
+`source_fx` (the package keeps reading the former ones).
 
 ### IB first
 
@@ -421,17 +447,17 @@ its own (`fresh_ib: {client_id: 957}` or `--ib-data-client-id`; the account's `-
 refused). The same guards as the account apply: a paper port, every managed account `DU...`.
 It takes the union of the symbols the strategies are expected to load -- the last sessions'
 price caches and each sleeve's last cached book -- asks IB one daily request per symbol and
-writes the answers next to AlphaVantage's:
+writes the answers next to the external source's:
 
 | | |
 |---|---|
-| stocks, ETFs, ADRs | `Stock(symbol, "SMART", "USD")`, a share class with a space (`BRK.B` -> `BRK B`); `ADJUSTED_LAST`, `endDateTime=""`, regular hours, over `fresh_ib.duration` (`3 M`): one request gives the day's close (the raw close) and a history adjusted for splits and dividends, like `TIME_SERIES_DAILY_ADJUSTED`. Cache: `DIR/prices/SESSION/IB_ADJUSTED_LAST/SYMBOL.json` |
+| stocks, ETFs, ADRs | `Stock(symbol, "SMART", "USD")`, a share class with a space (`BRK.B` -> `BRK B`); `ADJUSTED_LAST`, `endDateTime=""`, regular hours, over `fresh_ib.duration` (`3 M`): one request gives the day's close (the raw close) and a history adjusted for splits and dividends, like an adjusted daily series. Cache: `DIR/prices/SESSION/IB_ADJUSTED_LAST/SYMBOL.json` |
 | SPX, VIX | `Index(symbol, "CBOE")`, `TRADES`: the indices' real levels. The VIX no longer needs VIXY (or `fresh_index_proxy_approximate`) for its price; the proxy remains the fallback. `IB_TRADES/` |
-| spot forex | IDEALPRO `MIDPOINT` in IB's direction, turned into the book's (`JPYUSD` = 1 / `USD.JPY`). Until the paper user has the "IDEAL FX" market data (error 162 on 2026-11-21), every pair falls back on AlphaVantage; once it is shared, the same run serves them. BRL, CLP, IDR, INR and ISK have no IDEALPRO pair: never asked. `IB_MIDPOINT/` |
+| spot forex | IDEALPRO `MIDPOINT` in IB's direction, turned into the book's (`JPYUSD` = 1 / `USD.JPY`). Until the paper user has the "IDEAL FX" market data (error 162 on 2026-11-21), every pair falls back on the external source; once it is shared, the same run serves them. BRL, CLP, IDR, INR and ISK have no IDEALPRO pair: never asked. `IB_MIDPOINT/` |
 | never IB | crypto, rates, commodities |
 
-The strategies' processes read those files and never connect. A symbol goes to AlphaVantage
-when its file is missing (a symbol no earlier run loaded), says an error -- 200 (no contract:
+The strategies' processes read those files and never connect. A symbol goes to the external
+source when its file is missing (a symbol no earlier run loaded), says an error -- 200 (no contract:
 a delisted name), 162 other than a pacing violation (no permission, no data), 354, 10089,
 10090 --, or has no final bar for the session. With `--fresh-prices ibkr` alone, those symbols
 stay stale instead.
@@ -441,46 +467,44 @@ of 30 seconds or less): up to `fresh_ib.concurrency` (40) requests at a time, a 
 violation waits 10, 20, 40 then 80 s, each request is given `fresh_ib.timeout` (90 s). The
 contracts' conIds are kept in `DIR/prices/ib_conids.json` for a week (qualifying 1 200
 contracts took 48-76 s on 2026-11-21, their history 28-38 s); a conId IB no longer knows is
-qualified again. If IB cannot be reached, the day's warnings say so and AlphaVantage serves
-every symbol.
+qualified again. If IB cannot be reached, the day's warnings say so and the external source
+serves every symbol.
 
-**IB against AlphaVantage.** When both answers are at hand (AlphaVantage's already in the
-cache), the last common close is compared: the gap is in the worker's summary
+**IB against the external source.** When both answers are at hand (the external source's
+already in its cache), the last common close is compared: the gap is in the worker's summary
 (`crosscheck`), and a gap above 0.5 % is logged. On 2026-11-20 the two agreed to the cent on
-the 19th for 99.7 % of 1 199 names; on the 20th only 50.1 % did, because AlphaVantage's bar of
-the day was not final at 21:47-22:01 UTC (it matched IB the next morning). IB's volume is not
-the consolidated volume (about 0.58 x AlphaVantage's); a load with `adjust=False` gets IB's
+the 19th for 99.7 % of 1 199 names; on the 20th only 50.1 % did, because the other source's bar
+of the day was not final at 21:47-22:01 UTC (it matched IB the next morning). IB's volume is
+not the consolidated volume (about 0.58 x the other source's); a load with `adjust=False` gets IB's
 adjusted closes for the days after the anchor (they differ from the raw ones only before an
 ex-date inside that window).
 
 **The day's bar.** A bar dated on the session is taken only if it was read after the close
 plus `fresh_close_grace` minutes -- stocks and indices 16:00 New York (early closes included)
-plus 15, forex 17:00 New York plus 15 -- for IB's bars and AlphaVantage's alike; otherwise the
-symbol has no bar for the session (IB: AlphaVantage is asked; AlphaVantage: the symbol is
-stale), and a rerun after that time asks again. `av_equity` / `av_fx` give AlphaVantage a
-grace of its own: 15 minutes would not have caught the provisional bars read at 21:47 UTC on
-2026-11-20 (47 minutes after the close); with IB first, AlphaVantage serves only the few
-symbols IB does not.
+plus 15, forex 17:00 New York plus 15 -- for IB's bars and the external source's alike;
+otherwise the symbol has no bar for the session (IB: the external source is asked; the
+external source: the symbol is stale), and a rerun after that time asks again.
+`source_equity` / `source_fx` give the external source a grace of its own: 15 minutes would
+not have caught the provisional bars read at 21:47 UTC on 2026-11-20 (47 minutes after the
+close); with IB first, the external source serves only the few symbols IB does not.
 
 The report of the day has one line on who served the prices:
-`fresh prices (ibkr,alphavantage): 1224 symbol(s), IB 1199 (98.0%), AlphaVantage 21 (1.7%),
-stale 4 (0.3%); IB collection 41 s (1199/1203 asked)`.
+`fresh prices (ibkr,NAME): 1224 symbol(s), IB 1199 (98.0%), LABEL 21 (1.7%), stale 4 (0.3%);
+IB collection 41 s (1199/1203 asked)` (`LABEL`: the external source's label).
 
-### AlphaVantage, and the splice (both sources)
+### The splice (every source)
 
 | | |
 |---|---|
-| key | `ALPHAVANTAGE_API_KEY` in the environment (the name data-api uses). It is never written to a file or printed. Without it the run stops before any strategy runs. |
-| rate | `ALPHAVANTAGE_RPM` requests a minute, 75 by default (the smallest premium plan). A throttling answer waits a minute and retries; a network error is retried four times; an empty answer (`{}`, seen for TLT on 2026-11-20, which answered normally minutes later) is asked again after 5, 10 and 20 seconds. |
-| sources | stocks and ETFs: `TIME_SERIES_DAILY_ADJUSTED`, `outputsize=compact` (100 sessions; `ALPHAVANTAGE_EQUITY_FUNCTION=TIME_SERIES_DAILY` for raw closes); a share class with a dot is asked with a dash first (`PBR.A` -> `PBR-A`, AlphaVantage's spelling). Currency pairs: `FX_DAILY`. Crypto: `DIGITAL_CURRENCY_DAILY`. Indices: their proxy ETF's returns (below). |
+| what a source gives | stocks and ETFs: recent daily bars with an adjusted close; currency pairs: daily rates; crypto: daily closes in USD. Indices: IB's levels, a public series, or their proxy ETF's returns (below). |
 | not covered | commodities, bonds, and an index without a proxy. A live series of these datasets that is behind is stale, listed as not covered. |
-| cache | `DIR/prices/SESSION/FUNCTION/SYMBOL.json`: each answer is read once a session, shared by the strategies, the `--send` run and a rerun after an error. |
+| cache | `DIR/prices/SESSION/...`: each answer is read once a session, shared by the strategies, the `--send` run and a rerun after an error (an external source keeps its own folders there). |
 
 **The junction.** The anchor is the last day both sources have before the dataset's last
 bar. That bar is skipped because the monthly source sometimes downloads it during the
 session, as a partial bar. The chain factor `k` is the dataset's adjusted close divided
-by AlphaVantage's on the anchor. The dataset's history up to the anchor is divided by `k`,
-so its returns do not change. The bars after the anchor are AlphaVantage's own, so the last
+by the source's on the anchor. The dataset's history up to the anchor is divided by `k`,
+so its returns do not change. The bars after the anchor are the source's own, so the last
 close is the price the account trades at. A dividend or a split between the two cut-offs
 then reads like an event the adjusted series has taken in. It is not "un-adjusted" at the
 junction, and orders are not sized in pre-split shares.
@@ -488,7 +512,7 @@ junction, and orders are not sized in pre-split shares.
 **The check.** `k` must agree within the tolerance on the anchor and the four common days
 before it. Otherwise the two sources do not quote the same series (a reused ticker, a split
 one of them missed), and the symbol is refused. A dataset last bar more than 0.5 % away from
-AlphaVantage's is replaced and listed in the proposal's warnings.
+the source's is replaced and listed in the proposal's warnings.
 
 | kind | default tolerance | why |
 |---|---:|---|
@@ -581,21 +605,21 @@ series off.
 
 **Stale symbols.** A symbol is *live* when its last bar is within 45 days of the session.
 Older ones are delisted names and are left as they are. The market's last close is SPY's
-last AlphaVantage bar, so a holiday is not counted as a missing day. A live symbol still
+last fresh bar, so a holiday is not counted as a missing day. A live symbol still
 ending before that close after the top-up is *stale*, with a cause:
 
 | cause | meaning (2026-11-19 examples) |
 |---|---|
-| `delisted` | AlphaVantage's `LISTING_STATUS` gives a delisting date (BZH, KVUE, ROKU, WBD) |
+| `delisted` | the external source's listing gives a delisting date (BZH, KVUE, ROKU, WBD) |
 | `relisted` | the ticker was listed anew after the dataset's last bar, another security (NG: "Nova Gold Corp" since 2026-11-11, no common day) |
-| `silent` | AlphaVantage's series stops too and the name is not delisted (WPRT: active, no bar after 2026-10-23) |
+| `silent` | the external source's series stops too and the name is not delisted (WPRT: active, no bar after 2026-10-23) |
 | `diverged` | the two sources disagree beyond the tolerance (CHGG 0.80 %, SID 0.94 %) |
-| `unknown` | AlphaVantage does not know the symbol (IDRUSD) |
+| `unknown` | the external source does not know the symbol (IDRUSD) |
 | `no_source` | no source for the dataset, or an index whose proxy is not chained; a 10-year yield with no public daily series (DE10Y) |
-| `fetch_error` | AlphaVantage could not be read |
+| `fetch_error` | the external source could not be read, or no listed source served the symbol |
 | `lagged` | continued from a public daily series that publishes the day's value the next business day (US10Y to the session before) |
 
-`LISTING_STATUS` is read once a session (cached with the bars), and only when a stock is
+The listing is read once a session (cached with the bars), and only when a stock is
 stale. What happens next is the meta-portfolio's `stale_symbol_policy`:
 
 | policy | the strategy | the stale symbol | the day |
@@ -677,7 +701,7 @@ and the alerts:
 
 ```bash
 python -m tradewind.live.daily.session --meta meta.yaml --dir ~/pwb-paper --broker sim \
-    --fresh-prices alphavantage            # add --send to place the orders
+    --fresh-prices ibkr                    # add --send to place the orders
 ```
 
 1. **The session** is the last NYSE session whose close is 30 minutes behind
@@ -777,7 +801,7 @@ if the next open has not passed.
 
 ```bash
 cp docs/examples/schedule/tradewind-daily.sh ~/pwb-paper/ && chmod +x ~/pwb-paper/tradewind-daily.sh
-mkdir -p ~/.config/tradewind && echo 'ALPHAVANTAGE_API_KEY=...' > ~/.config/tradewind/daily.env
+mkdir -p ~/.config/tradewind && touch ~/.config/tradewind/daily.env   # the secrets: an external source's key...
 chmod 600 ~/.config/tradewind/daily.env
 cp docs/examples/schedule/com.paperswithbacktest.tradewind-daily.plist ~/Library/LaunchAgents/
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.paperswithbacktest.tradewind-daily.plist
@@ -851,12 +875,12 @@ strategies built by a function), `ReplayProvider`, `SimAccount` / `IBPaperAccoun
 
 - Each strategy runs its full history every day. A small book takes seconds; a 2 000-name
   universe takes several minutes and a few GB. The strategies run one after the other.
-- Fresh prices from AlphaVantage alone cost one request per live symbol a session. A strategy
-  that loads a 2 000-name universe makes up to ~2 000 requests, about 27 minutes at 75 a
-  minute, the first time in a session; with `ibkr,alphavantage` IB serves them in a minute or
-  two and AlphaVantage only the rest. The next strategies and the `--send` run read the cache.
+- Fresh prices from an external source alone cost one request per live symbol a session. A
+  strategy that loads a 2 000-name universe makes up to ~2 000 requests, about 27 minutes at
+  75 a minute, the first time in a session; with `ibkr,NAME` IB serves them in a minute or two
+  and the external source only the rest. The next strategies and the `--send` run read the cache.
 - The symbols IB is asked for are those of the last sessions and of the sleeves' last books: a
-  symbol a strategy loads for the first time goes to AlphaVantage that day, to IB the next.
+  symbol a strategy loads for the first time goes to the external source that day, to IB the next.
 - US stocks and ETFs, IDEALPRO spot forex against USD, and indices through a substitute.
   A strategy that trades another series that is not an instrument (spot commodities,
   reconstructed bond prices) needs a tradable variant first. Until then, exclude it or its
