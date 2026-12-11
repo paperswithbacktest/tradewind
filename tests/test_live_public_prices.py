@@ -74,8 +74,8 @@ class Fred:
         return self.answers[series]
 
 
-def fresh_with(tmp_path, fred: Fred, av: dict | None = None, **kw) -> FreshPrices:
-    return FreshPrices(MemorySource(av or {"SPY": bars(SPY)}), SESSION, log=lambda *a: None,
+def fresh_with(tmp_path, fred: Fred, answers: dict | None = None, **kw) -> FreshPrices:
+    return FreshPrices(MemorySource(answers or {"SPY": bars(SPY)}), SESSION, log=lambda *a: None,
                        strict=False, fred=FredClient(str(tmp_path / "prices"), SESSION, get=fred,
                                                      sleep=lambda s: None, log=lambda *a: None), **kw)
 
@@ -162,7 +162,7 @@ def test_bonds_and_vix_are_continued_and_a_next_day_value_is_lagged(tmp_path):
 def test_a_fred_that_cannot_be_read_falls_back_on_the_proxy(tmp_path):
     vix = price_path(DAYS, 18.0, 3)
     vixy = price_path(DAYS, 40.0, 31)
-    f = fresh_with(tmp_path, Fred({}), av={"SPY": bars(SPY), "VIXY": bars(vixy)},
+    f = fresh_with(tmp_path, Fred({}), answers={"SPY": bars(SPY), "VIXY": bars(vixy)},
                    proxies={"VIX": "VIXY"}, approximate={"VIX"})
     rows = pd.DataFrame({"symbol": "VIX", "date": [_dt.date.fromisoformat(d) for d in vix if d <= "2026-10-21"],
                          "close": [v for d, v in vix.items() if d <= "2026-10-21"]})

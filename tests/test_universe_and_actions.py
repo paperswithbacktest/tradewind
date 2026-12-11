@@ -389,13 +389,15 @@ def test_pwb_sample():
     pytest.importorskip("pyarrow")
     from tradewind.corporate import load_hub_table, pwb_corporate_actions, pwb_liquid_universe
 
-    p = pwb_corporate_actions(["AAPL", "NVDA", "YHOO"], "2017-01-01", "2024-12-31")
+    # the listing status table is read when one is named (TRADEWIND_LISTING_STATUS_DATASET)
+    listed = bool(os.environ.get("TRADEWIND_LISTING_STATUS_DATASET"))
+    p = pwb_corporate_actions(["AAPL", "NVDA", "YHOO"], "2017-01-01", "2024-12-31", delistings=listed)
     sp = p.splits.set_index(["symbol", "ex_date"])["ratio"]
     assert sp[("AAPL", pd.Timestamp("2020-08-31"))] == 4.0
     assert sp[("NVDA", pd.Timestamp("2024-06-10"))] == 10.0
     dv = p.dividends[(p.dividends["symbol"] == "AAPL") & (p.dividends["ex_date"] == pd.Timestamp("2020-08-07"))]
     assert dv["amount"].tolist() == [0.82] and dv["pay_date"].tolist() == [pd.Timestamp("2020-08-13")]
-    assert p.delistings["symbol"].tolist() == ["YHOO"]
+    assert not listed or p.delistings["symbol"].tolist() == ["YHOO"]
     u = pwb_liquid_universe("2017-06-01", "2017-07-31", symbols=["YHOO", "AABA"])
     dates = pd.to_datetime(pd.Series(u._dates))
     assert len(dates) and dates.min() >= pd.Timestamp("2017-06-01")
@@ -404,6 +406,35 @@ def test_pwb_sample():
     last = t.groupby("symbol")["date"].agg(["min", "max"])
     assert last.loc["YHOO", "max"] == "2017-06-16" and last.loc["AABA", "min"] == "2017-07-17"
     assert not math.isnan(len(t))
+
+
+def test_a_listing_table_the_hub_does_not_serve_is_a_clear_error(monkeypatch):
+    import tradewind.corporate as corp
+
+    class RepositoryNotFoundError(Exception):   # huggingface_hub's, by name
+        pass
+
+    asked = []
+
+    def fake(dataset, **kw):
+        asked.append(dataset)
+        if dataset.endswith("ListingStatus") or dataset == "Mine-Listing":
+            raise RepositoryNotFoundError("404")
+        return pd.DataFrame()
+
+    monkeypatch.setattr(corp, "load_hub_table", fake)
+    monkeypatch.delenv(corp.LISTING_STATUS_ENV, raising=False)
+    with pytest.raises(LookupError, match=corp.LISTING_STATUS_ENV):
+        corp.pwb_corporate_actions(["AAA"], splits=False, dividends=False)
+    assert asked == [corp.PWB_LISTING_STATUS]
+    monkeypatch.setenv(corp.LISTING_STATUS_ENV, "Mine-Listing")
+    with pytest.raises(LookupError, match="Mine-Listing"):
+        corp.pwb_corporate_actions(["AAA"], splits=False, dividends=False)
+    # another error is not hidden, and no delistings asked: nothing read
+    monkeypatch.setattr(corp, "load_hub_table", lambda d, **kw: (_ for _ in ()).throw(OSError("network")))
+    with pytest.raises(OSError):
+        corp.pwb_corporate_actions(["AAA"], splits=False, dividends=False)
+    corp.pwb_corporate_actions(["AAA"], splits=False, dividends=False, delistings=False)
 
 
 def test_fingerprint_records_providers_and_normalization():

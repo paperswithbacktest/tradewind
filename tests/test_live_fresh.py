@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import sys
 import types
 
 import numpy as np
@@ -156,8 +157,8 @@ def test_datasets_without_a_source_are_listed_as_not_covered(tmp_path):
 def test_a_holiday_is_read_off_the_market_not_the_calendar(tmp_path):
     a = price_path(DAYS, 30.0, 6)
     spy = {d: c for d, c in SPY.items() if d != SESSION}      # no bar on the session: a holiday
-    a_av = {d: c for d, c in a.items() if d != SESSION}
-    fresh = FreshPrices(MemorySource({"SPY": bars(spy), "AAA": bars(a_av)}), SESSION,
+    a_src = {d: c for d, c in a.items() if d != SESSION}
+    fresh = FreshPrices(MemorySource({"SPY": bars(spy), "AAA": bars(a_src)}), SESSION,
                         log=lambda *x: None)
     out = fresh.extend("ETFs-Daily-Price", pwb_rows("AAA", a, "2026-10-30", kind="ETF"))
     assert out["date"].max() == _dt.date(2026, 11, 17) and not fresh.stale
@@ -275,6 +276,26 @@ def test_a_source_is_found_by_its_name(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="at most"):
         sources.external(("memory", "other"))
     assert FreshPrices.from_env(str(tmp_path), SESSION, sources=("ibkr",), public=False).client is None
+
+
+def test_the_strategies_python_must_find_the_source_too(tmp_path, monkeypatch):
+    """The workers resolve the source in their own environment: one that does not have it stops
+    the run before any strategy, rather than failing every sleeve."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    other = tmp_path / "python"                     # the strategies' interpreter
+    other.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    other.chmod(0o755)
+    meta = MetaPortfolio([Sleeve("s1", 1.0)], python=str(other))
+    monkeypatch.setenv(sources.SOURCE_ENV, "memory=memory_source:env_factory")
+    monkeypatch.delenv("PYTHONPATH", raising=False)     # the workers' environment does not have it
+    with pytest.raises(RuntimeError, match="does not find the daily-bars source 'memory'"):
+        PwbProvider(meta, str(tmp_path / "books"), fresh_prices="ibkr,memory", log=lambda *a: None)
+    monkeypatch.setenv("PYTHONPATH", here)              # now it does
+    PwbProvider(meta, str(tmp_path / "books"), fresh_prices="ibkr,memory", log=lambda *a: None)
+    meta.python = str(tmp_path / "missing")
+    with pytest.raises(RuntimeError, match="could not be asked"):
+        PwbProvider(meta, str(tmp_path / "books"), fresh_prices="ibkr,memory", log=lambda *a: None)
+    PwbProvider(meta, str(tmp_path / "books"), fresh_prices="ibkr", log=lambda *a: None)   # no external source
 
 
 def test_the_source_grace():

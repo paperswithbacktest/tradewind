@@ -204,6 +204,30 @@ class PwbProvider:
         self.stale: dict[str, dict[str, str]] = {}  # their live symbols still behind, when stale
         self.stale_info: dict[str, dict[str, dict]] = {}    # {slug: {symbol: {dataset, last, cause, reason}}}
         self.universe_last: dict[str, str] = {}     # {slug: last date of its point-in-time universe}
+        if self.source:
+            self._check_source_in_workers()
+
+    def _check_source_in_workers(self) -> None:
+        """The strategies' ``python`` finds the external source too, or the run stops here: the
+        workers resolve it in their own environment, and without it every sleeve would fail one
+        by one (asked even of this interpreter: a venv's ``python`` is a link to the same base
+        interpreter as another venv's). Not asked for a source registered in this process only
+        (``sources.register``: tests)."""
+        from . import sources
+
+        if self.source in sources._registered:
+            return
+        code = "import sys; from tradewind.live.daily.sources import resolve; resolve(sys.argv[1])"
+        try:
+            proc = subprocess.run([self.python, "-c", code, self.source], env=self._env(), capture_output=True,
+                                  text=True, timeout=120, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f"the strategies' python {self.python} could not be asked for the daily-bars source "
+                               f"{self.source!r}: {type(exc).__name__}: {exc}") from None
+        if proc.returncode != 0:
+            last = ((proc.stderr or "").strip().splitlines() or [f"exit {proc.returncode}"])[-1][:500]
+            raise RuntimeError(f"the strategies' python {self.python} does not find the daily-bars source "
+                               f"{self.source!r} ({last}): install its package in that environment too")
 
     def _env(self) -> dict:
         env = dict(os.environ)

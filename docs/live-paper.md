@@ -427,7 +427,8 @@ Tradewind ships no commercial data source. A source is a separate package that i
 
 The factory is called `factory(cache_dir, session, log=..., grace=fresh_close_grace)` in each
 strategy's process; an optional `factory.check()` is called once by the run before any
-strategy, and stops it when the source cannot work (its credentials are missing). The source
+strategy, and stops it when the source cannot work (its credentials are missing); the run also
+asks the strategies' `python` once whether it finds the source, and stops when it does not. The source
 reads its own credentials and settings from its own environment variables: Tradewind never
 sees them. A name that no installed source has is refused before anything runs. One external
 source at most; without one, the symbols IB, Kraken and the public series do not serve stay

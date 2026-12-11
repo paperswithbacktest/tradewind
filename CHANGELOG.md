@@ -15,7 +15,8 @@ longer ships a commercial data client; backtests are unchanged.
   `tradewind.live.daily.sources.DailySource`, found by the name `fresh_prices` /
   `--fresh-prices` lists: an entry point of the group `tradewind.price_sources`, or
   `TRADEWIND_PRICE_SOURCE=NAME=package.module:Factory`. A name no installed source has is
-  refused before anything runs. **Migrating**: install the package that provides your source
+  refused before anything runs, and so is a source the strategies' `python` does not find (the
+  run asks it once, before any strategy, rather than failing every sleeve). **Migrating**: install the package that provides your source
   in the run's environment (and in the strategies' `python` if it is another one); the
   `fresh_prices` value, the source's own environment variables and its cache stay as they
   were, and the run serves the same bars.
@@ -23,13 +24,17 @@ longer ships a commercial data client; backtests are unchanged.
   external source, the symbols IB, Kraken and the public series do not serve stay stale.
 - `fresh_close_grace`: the keys for the external source alone are `source_equity` /
   `source_fx` (`sources.source_grace`); a source package may keep reading its former keys.
-- `FreshPrices(client=None)` is valid (no external source); `FreshPrices.av` is removed. The
+- `FreshPrices(client=None)` is valid (no external source); the boolean field that switched the
+  removed client on is removed (`client=None` instead). The
   worker summary has `source` and `source_label`; `crosscheck` entries name the other close
   `source`. `ib_prices.summarize(served, stale, source=, label=)` and `universe(folders=)`
   take the external source's name, label and cache folders; `providers.FRESH_SOURCES` is
   removed (`sources.BUILTIN_SOURCES`, `sources.available()`).
 - `corporate.PWB_LISTING_STATUS` is `Stocks-Daily-ListingStatus`; another repository with the
   same columns: `pwb_corporate_actions(listing_dataset=)` or `TRADEWIND_LISTING_STATUS_DATASET`.
+  A listing table the Hub does not serve raises `LookupError` naming both (or
+  `delistings=False`), never a silent read without delistings. The live daily run does not read
+  it.
 
 ### Added
 
