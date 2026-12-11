@@ -5,25 +5,33 @@ compatible API, and every such break is listed here and in `docs/migrating-from-
 
 ## 0.1.0 (unreleased)
 
-Live daily run: the fresh prices' external daily-bars source becomes a plugin. Tradewind no
-longer ships a commercial data client; backtests are unchanged.
+Live daily run: Tradewind talks to no data provider any more. The fresh prices' external
+daily-bars source is the PWB data API (`pwb`, shipped), or another source behind the same
+interface; backtests are unchanged.
 
 ### Changed (breaking)
 
-- The external daily-bars client that `tradewind.live.daily.fresh` shipped is removed, with its
-  environment variables. A source is now a separate package implementing
-  `tradewind.live.daily.sources.DailySource`, found by the name `fresh_prices` /
-  `--fresh-prices` lists: an entry point of the group `tradewind.price_sources`, or
-  `TRADEWIND_PRICE_SOURCE=NAME=package.module:Factory`. A name no installed source has is
-  refused before anything runs, and so is a source the strategies' `python` does not find (the
-  run asks it once, before any strategy, rather than failing every sleeve). **Migrating**: install the package that provides your source
-  in the run's environment (and in the strategies' `python` if it is another one); the
-  `fresh_prices` value, the source's own environment variables and its cache stay as they
-  were, and the run serves the same bars.
-- `fresh_prices` has no default source any more (it was the removed client): without an
-  external source, the symbols IB, Kraken and the public series do not serve stay stale.
+- The daily-bars client that `tradewind.live.daily.fresh` shipped is removed, with its
+  environment variables (the provider's key among them). Its successor is the shipped source
+  `pwb` (`tradewind.live.daily.pwb_source.PwbDaily`): `--fresh-prices ibkr,pwb` asks the PWB
+  data API (`GET /v1/prices/daily`, `/v1/prices/listing`) with the account's `PWB_API_KEY`;
+  the data API asks its provider, with the same requests, rate, retries and session rule as
+  0.0.x. The route serves admin accounts only for now: another key, or none, stops the run
+  before any strategy with the reason. **Migrating**: `--fresh-prices ibkr,pwb` /
+  `fresh_prices: ibkr,pwb` instead of the former name, `PWB_API_KEY` in the run's environment;
+  on the same provider answers the run completes the same frames, with the same causes, report
+  and strict-mode message, the source named `PWB` (`tests/test_live_pwb_source.py`). The day's
+  cache is a new folder (`PWB_EQUITY`, `PWB_FX`, `PWB_CRYPTO`, `PWB_LISTING.json`).
+- A source is anything implementing `tradewind.live.daily.sources.DailySource`, found by the
+  name `fresh_prices` / `--fresh-prices` lists: `pwb` (shipped), an entry point of the group
+  `tradewind.price_sources`, or `TRADEWIND_PRICE_SOURCE=NAME=package.module:Factory` (both win
+  over the shipped name). A name no source has is refused before anything runs, and so is a
+  source the strategies' `python` does not find (the run asks it once, before any strategy,
+  rather than failing every sleeve).
+- `fresh_prices` has no default source any more: without an external source, the symbols IB,
+  Kraken and the public series do not serve stay stale.
 - `fresh_close_grace`: the keys for the external source alone are `source_equity` /
-  `source_fx` (`sources.source_grace`); a source package may keep reading its former keys.
+  `source_fx` (`sources.source_grace`).
 - `FreshPrices(client=None)` is valid (no external source); the boolean field that switched the
   removed client on is removed (`client=None` instead). The
   worker summary has `source` and `source_label`; `crosscheck` entries name the other close
@@ -38,8 +46,10 @@ longer ships a commercial data client; backtests are unchanged.
 
 ### Added
 
+- `tradewind.live.daily.pwb_source`: `PwbDaily` (`check`, `daily`, `cached`, `listing`),
+  `PWB_API_KEY`, `TRADEWIND_PWB_API_URL`.
 - `tradewind.live.daily.sources`: `DailySource`, `FetchError`, `register`, `resolve`,
-  `available`, `external`, `source_grace`.
+  `available`, `external`, `source_grace`, `SHIPPED_SOURCES`.
 
 ## 0.0.9 (unreleased)
 

@@ -71,7 +71,7 @@ worker_timeout_minutes: 45     # one sleeve's worker is stopped after this: the 
 session_deadline_minutes: 180  # the sleeves not run by then are in error without running (0: none)
 out_of_universe_policy: no_new # a name held outside a point-in-time universe: never bought live; follow
 universe_max_age_days: 35  # alert universe_age when the point-in-time universe ends longer ago than this
-fresh_prices: ibkr                 # IB first; ibkr,NAME: an external source for the rest ("Fresh prices")
+fresh_prices: ibkr                 # IB first; ibkr,pwb: the PWB data API for the rest ("Fresh prices")
 fresh_close_grace: {equity: 15, fx: 15}   # minutes after the close before the day's bar is taken
 fresh_ib: {client_id: 957}  # the read-only price connection: never the account's client id
 fresh_price_tolerance: {}  # by kind (equity, fx, fx_minor, crypto, index) or symbol ("Fresh prices")
@@ -359,7 +359,7 @@ report gives in the JSON (`rebate_rate`) but does not net.
 python -m tradewind.live.daily --meta meta.yaml --dir ~/pwb-paper --broker ibkr --propose --fresh-prices ibkr
 # read ~/pwb-paper/orders/DATE.md, then
 python -m tradewind.live.daily --meta meta.yaml --dir ~/pwb-paper --broker ibkr --send --fresh-prices ibkr
-# with an external daily-bars source installed ("External daily-bars sources"): --fresh-prices ibkr,NAME
+# the rest from the PWB data API (an admin account's PWB_API_KEY, "Fresh prices"): --fresh-prices ibkr,pwb
 ```
 
 The second command reuses the books computed by the first (`books/DATE/`). The strategies
@@ -407,17 +407,44 @@ started stays `sending`, to be checked at the broker by hand.
 
 The PWB daily price datasets are refreshed **once a month**, and the run refuses data more
 than 4 days older than the last session. `--fresh-prices ibkr` (or `fresh_prices: ibkr` in
-the meta-portfolio file; `ibkr,NAME` with an external daily-bars source `NAME`, below; `kraken`
+the meta-portfolio file; `ibkr,pwb` with the PWB data API for the rest, below; `kraken`
 for crypto) completes them up to the last close before the strategies compute their signals.
 Each strategy's price loads (`load_dataset` and so `get_pricing`) get the bars that come after
 the dataset's last day, only for the symbols that strategy loads: IB's when the run has them,
 the external source's otherwise, symbol by symbol.
 
-### External daily-bars sources
+### The PWB data API (`pwb`)
 
-Tradewind ships no commercial data source. A source is a separate package that implements
-`tradewind.live.daily.sources.DailySource` (`daily`, `cached`, `listing`, with a `name`, a
-`label` and a request count) and is found by its name, the one `fresh_prices` lists:
+Tradewind talks to no data provider. `--fresh-prices ibkr,pwb` (`fresh_prices: ibkr,pwb`) asks
+what IB does not serve of the PWB data API, `GET /v1/prices/daily` (and its listing of active
+and delisted symbols, `GET /v1/prices/listing`, which explains a stale stock), with the
+account's key in `PWB_API_KEY`, the variable the `pwb` package reads. The data API asks its own
+daily-bars provider, paces and retries the requests, keeps the answers of the session, and
+says in its answer what it did meanwhile (waits, retries), which the run logs as its own
+`[prices]` lines.
+
+| | |
+|---|---|
+| key | `PWB_API_KEY`, in the run's environment (the strategies' workers inherit it). The route serves **admin accounts only** for now (the provider's licence: no redistribution): another key stops the run before any strategy, with the reason (`PwbDaily.check`) |
+| URL | `TRADEWIND_PWB_API_URL` (default `https://data.paperswithbacktest.com`) |
+| cache | `DIR/prices/SESSION/PWB_EQUITY|PWB_FX|PWB_CRYPTO/SYMBOL.json` and `PWB_LISTING.json`, with the time the data API read each answer: a second run of the day asks nothing again |
+| the session's bar | kept only when it was read after it is final (the close plus `fresh_close_grace`, `source_equity` / `source_fx` for this source alone); an answer read before is asked again once that time has passed (`since`: the data API asks its provider again too) |
+| failures | a symbol the provider does not know is `unknown`; one it could not read (network, throttling, outside the plan, empty answers) is `fetch_error`, with the data API's reason; a data API out of reach is asked again twice (a network error, 429, 502, 504), then the symbol is `fetch_error` |
+
+**From 0.0.x.** 0.0.x read the bars from a provider itself, with that provider's key. 0.1 reads
+the same bars through the data API: replace `--fresh-prices ibkr,<the former name>` by
+`--fresh-prices ibkr,pwb`, set `PWB_API_KEY` (an admin account's), drop the provider's key from
+the run's environment, and rename the `fresh_close_grace` keys meant for that source to
+`source_equity` / `source_fx`. On the same provider answers the run completes the same frames,
+with the same causes, report and strict-mode message, the source named `PWB`
+(`tests/test_live_pwb_source.py`). The day's cache starts anew (another folder): upgrade
+between two sessions rather than between the propose and the send of one.
+
+### Other daily-bars sources
+
+Another source is a separate package that implements `tradewind.live.daily.sources.DailySource`
+(`daily`, `cached`, `listing`, with a `name`, a `label` and a request count) and is found by its
+name, the one `fresh_prices` lists:
 
 | how | |
 |---|---|
@@ -432,13 +459,8 @@ asks the strategies' `python` once whether it finds the source, and stops when i
 reads its own credentials and settings from its own environment variables: Tradewind never
 sees them. A name that no installed source has is refused before anything runs. One external
 source at most; without one, the symbols IB, Kraken and the public series do not serve stay
-stale (cause `no_source` / `fetch_error`).
-
-**From 0.0.x.** The client that 0.0.x shipped in `fresh.py` now lives in its own package;
-install it in the run's environment and keep the same `--fresh-prices` / `fresh_prices` value
-and the same environment variables: the run serves the same bars, with the same cache.
-`fresh_close_grace` keys meant for the external source alone are now `source_equity` /
-`source_fx` (the package keeps reading the former ones).
+stale (cause `no_source` / `fetch_error`). A package, `TRADEWIND_PRICE_SOURCE` or `register`
+of the name `pwb` wins over the shipped one.
 
 ### IB first
 

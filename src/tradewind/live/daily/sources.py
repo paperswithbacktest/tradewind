@@ -3,8 +3,10 @@
 The fresh prices (``fresh.py``) are served, symbol by symbol, by the bars the run collected
 itself (``ibkr``: IB's, ``ib_prices.py``; ``kraken``: Kraken's public data, for crypto), then
 by **one** external daily-bars source when one is listed in ``fresh_prices`` /
-``--fresh-prices``. Tradewind ships no external source: a source is a separate package that
-implements ``DailySource`` and makes itself known
+``--fresh-prices``. Tradewind talks to no data provider itself. It ships one external source,
+``pwb`` (``pwb_source.py``: the PWB data API, with the account's ``PWB_API_KEY``; the data API
+asks its own provider). Another source is a separate package that implements ``DailySource``
+and makes itself known
 
 * by an entry point of the group ``tradewind.price_sources`` (``name = "package.module:Factory"``
   in the package's ``pyproject.toml``): installing the package is enough, and ``name`` is what
@@ -43,6 +45,9 @@ SOURCE_ENV = "TRADEWIND_PRICE_SOURCE"
 BUILTIN_SOURCES = ("ibkr", "kraken")
 #: the prefix of the ``fresh_close_grace`` keys meant for the external source alone
 GRACE_PREFIX = "source_"
+#: the external sources shipped with Tradewind (a package, ``TRADEWIND_PRICE_SOURCE`` or
+#: ``register`` of the same name wins over them)
+SHIPPED_SOURCES = {"pwb": "tradewind.live.daily.pwb_source:PwbDaily"}
 
 _registered: dict[str, Callable[..., Any]] = {}
 
@@ -132,12 +137,13 @@ def _entry_points() -> dict[str, Any]:
 
 def available() -> list[str]:
     """The names of the external sources this process can use."""
-    return sorted(set(_registered) | set(_from_env()) | set(_entry_points()))
+    return sorted(set(_registered) | set(_from_env()) | set(_entry_points()) | set(SHIPPED_SOURCES))
 
 
 def resolve(name: str) -> Callable[..., Any]:
     """The factory of the source ``name``: registered in the process, else
-    ``TRADEWIND_PRICE_SOURCE``, else an entry point. Raises ``ValueError`` when none has it."""
+    ``TRADEWIND_PRICE_SOURCE``, else an entry point, else a source shipped with Tradewind
+    (``SHIPPED_SOURCES``). Raises ``ValueError`` when none has it."""
     key = name.lower()
     if key in _registered:
         return _registered[key]
@@ -148,6 +154,8 @@ def resolve(name: str) -> Callable[..., Any]:
     eps = _entry_points()
     if key in eps:
         return eps[key].load()
+    if key in SHIPPED_SOURCES:
+        return _load(SHIPPED_SOURCES[key])
     raise ValueError(f"no daily-bars source named {name!r} is installed: install the package that provides it "
                      f"(entry point group {ENTRY_POINT_GROUP}) or set {SOURCE_ENV}=name=package.module:Factory")
 
@@ -165,5 +173,5 @@ def label_of(factory: Any, name: str) -> str:
     return str(getattr(factory, "label", None) or name)
 
 
-__all__ = ["BUILTIN_SOURCES", "ENTRY_POINT_GROUP", "GRACE_PREFIX", "SOURCE_ENV", "DailySource", "FetchError",
-           "available", "external", "label_of", "register", "resolve", "source_grace"]
+__all__ = ["BUILTIN_SOURCES", "ENTRY_POINT_GROUP", "GRACE_PREFIX", "SHIPPED_SOURCES", "SOURCE_ENV", "DailySource",
+           "FetchError", "available", "external", "label_of", "register", "resolve", "source_grace"]

@@ -33,8 +33,8 @@ it is, its ``leverage_meta`` column giving the leverage. YAML / JSON carry the o
     borrow_source: auto        # the shorts' fee and availability: auto (hub, then IB), hub, ib, none
     borrow_fee_alert: 1.0      # % a year: a fee at or above it flags the short as hard to borrow
     fresh_prices: ibkr         # complete the monthly price datasets up to the last close:
-                               #   IB first (ib_prices.py); ibkr,NAME: an external daily-bars
-                               #   source NAME for the rest (a plugin: sources.py)
+                               #   IB first (ib_prices.py); ibkr,pwb: the PWB data API for the
+                               #   rest (pwb_source.py; another source: sources.py)
     fresh_close_grace:         # minutes after the close before the day's bar is taken (both
       equity: 15               #   sources; source_equity / source_fx: the external one's alone)
       fx: 15
