@@ -1,7 +1,7 @@
 """The trading day of the paper run, as a scheduler starts it: one command, safe to repeat.
 
     python -m tradewind.live.daily.session --meta meta.yaml --dir ~/pwb-paper --broker sim \\
-        --fresh-prices alphavantage [--send] [--notify-cmd "~/bin/notify-me"]
+        --fresh-prices ibkr [--send] [--notify-cmd "~/bin/notify-me"]
 
 One call does the whole day, in this order, and writes the report of the day:
 
@@ -745,8 +745,9 @@ def _finite(x) -> bool:
 
 
 def prices_line(p: dict) -> str:
-    """Who served the fresh prices: ``fresh prices (ibkr,alphavantage): 1 224 symbols, IB 1 199
-    (98.0%), AlphaVantage 21 (1.7%), stale 4 (0.3%); IB collection 41 s``."""
+    """Who served the fresh prices: ``fresh prices (ibkr,NAME): 1 224 symbols, IB 1 199 (98.0%),
+    LABEL 21 (1.7%), stale 4 (0.3%); IB collection 41 s`` (``NAME``: the external daily-bars
+    source, ``LABEL`` its label)."""
     sh = p.get("shares") or {}
 
     def pct(k):
@@ -766,6 +767,8 @@ def prices_line(p: dict) -> str:
         tail += f"; Kraken not reached: {kr['error']}"
     kraken = f", Kraken {p['kraken_served']}{pct('kraken')}" if p.get("kraken_served") else ""
     public = f", public {p['public']}{pct('public')}" if p.get("public") else ""
+    src = p.get("source")
+    ext = f", {p.get('source_label') or src} {p.get(src, 0)}{pct(src)}" if src else ""
     pub = p.get("public_series") or {}
     if pub:
         tail += "; signals from public series: " + ", ".join(
@@ -774,7 +777,7 @@ def prices_line(p: dict) -> str:
             + (f", median gap {v['median_gap']:.2%}" if isinstance(v.get("median_gap"), float)
                and math.isfinite(v["median_gap"]) else "") + ")" for s, v in sorted(pub.items()))
     return (f"fresh prices ({','.join(p.get('sources') or [])}): {p.get('n', 0)} symbol(s), IB {p.get('ibkr', 0)}"
-            f"{pct('ibkr')}{kraken}, AlphaVantage {p.get('alphavantage', 0)}{pct('alphavantage')}{public}, "
+            f"{pct('ibkr')}{kraken}{ext}{public}, "
             f"stale {p.get('stale', 0)}{pct('stale')}{tail}")
 
 

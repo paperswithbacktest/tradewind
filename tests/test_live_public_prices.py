@@ -32,8 +32,8 @@ from tradewind.live.daily.public_prices import (
 from tradewind.live.daily.session import prices_line
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_live_fresh import DAYS, SESSION, SPY, av_equity, price_path
-from test_live_stale import API, client
+from memory_source import MemorySource, bars
+from test_live_fresh import DAYS, SESSION, SPY, price_path
 
 US10Y = PUBLIC_SERIES[("Bonds-Daily-Price", "US10Y")]
 VIX = PUBLIC_SERIES[("Indices-Daily-Price", "VIX")]
@@ -74,8 +74,8 @@ class Fred:
         return self.answers[series]
 
 
-def fresh_with(tmp_path, fred: Fred, av: dict | None = None, **kw) -> FreshPrices:
-    return FreshPrices(client(tmp_path, API(av or {"SPY": av_equity(SPY)})), SESSION, log=lambda *a: None,
+def fresh_with(tmp_path, fred: Fred, answers: dict | None = None, **kw) -> FreshPrices:
+    return FreshPrices(MemorySource(answers or {"SPY": bars(SPY)}), SESSION, log=lambda *a: None,
                        strict=False, fred=FredClient(str(tmp_path / "prices"), SESSION, get=fred,
                                                      sleep=lambda s: None, log=lambda *a: None), **kw)
 
@@ -162,13 +162,13 @@ def test_bonds_and_vix_are_continued_and_a_next_day_value_is_lagged(tmp_path):
 def test_a_fred_that_cannot_be_read_falls_back_on_the_proxy(tmp_path):
     vix = price_path(DAYS, 18.0, 3)
     vixy = price_path(DAYS, 40.0, 31)
-    f = fresh_with(tmp_path, Fred({}), av={"SPY": av_equity(SPY), "VIXY": av_equity(vixy)},
+    f = fresh_with(tmp_path, Fred({}), answers={"SPY": bars(SPY), "VIXY": bars(vixy)},
                    proxies={"VIX": "VIXY"}, approximate={"VIX"})
     rows = pd.DataFrame({"symbol": "VIX", "date": [_dt.date.fromisoformat(d) for d in vix if d <= "2026-10-21"],
                          "close": [v for d, v in vix.items() if d <= "2026-10-21"]})
     f.extend("Indices-Daily-Price", rows)
     assert f.splices["VIX"].source == "VIXY" and "VIX" not in f.public
-    h = FreshPrices(client(tmp_path, API({"SPY": av_equity(SPY)})), SESSION, log=lambda *a: None, strict=False)
+    h = FreshPrices(MemorySource({"SPY": bars(SPY)}), SESSION, log=lambda *a: None, strict=False)
     h.extend("Bonds-Daily-Price", bond_rows("US10Y", yields(DAYS), "2026-10-30"))     # no FRED client: as before
     assert h.stale_info["US10Y"]["reason"] == "no fresh source for this dataset"
 
