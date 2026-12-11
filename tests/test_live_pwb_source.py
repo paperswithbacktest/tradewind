@@ -360,6 +360,39 @@ def test_unknown_errors_and_retries(tmp_path):
     assert src.daily("index", "SPX") is None and len(get.urls) == 6         # not a kind it serves
 
 
+def test_a_cdn_time_out_is_asked_again_and_served(tmp_path):
+    # 524: the origin took longer than the CDN waits (about 100 s) but keeps its answer
+    get = Scripted((524, "<html>A timeout occurred</html>"), (524, "<html>"), (200, answer("SPY")))
+    src = source(tmp_path, get)
+    assert src.daily("equity", "SPY")["date"].iloc[-1] == SESSION and len(get.urls) == 3
+
+
+def test_a_data_api_out_of_reach_does_not_hold_the_run(tmp_path):
+    # a hung data API: each request times out; after the slow retries the symbol is a
+    # FetchError, and the run's other symbols (this worker's and the next one's) fail at once
+    logs: list[str] = []
+    get = Scripted(*[TimeoutError("timed out")] * 3)
+    src = source(tmp_path, get, slow_retries=2, log=logs.append)
+    with pytest.raises(FetchError, match="could not be reached"):
+        src.daily("equity", "SPY")
+    assert len(get.urls) == 3 and any("not asked for 600 s" in line for line in logs)
+    with pytest.raises(FetchError, match="not asked again"):
+        src.daily("equity", "QQQ")
+    with pytest.raises(FetchError, match="not asked again"):
+        source(tmp_path, Scripted()).daily("equity", "TLT")          # another strategy's worker
+    assert len(get.urls) == 3
+    # ten minutes later it is asked again
+    later = PwbDaily(str(tmp_path), SESSION, key=KEY, base_url=BASE, get=Scripted((200, answer("QQQ"))),
+                     sleep=lambda s: None, wall=lambda: AFTER + 601)
+    assert later.daily("equity", "QQQ")["date"].iloc[-1] == SESSION
+    # a 502 after its retries counts as out of reach too; a 403 does not
+    other = tmp_path / "other"
+    src = source(other, Scripted((502, "<html>"), (502, "<html>"), (502, "<html>")))
+    with pytest.raises(FetchError, match="answered 502"):
+        src.daily("equity", "SPY")
+    assert (other / SESSION / "PWB_UNREACHABLE.json").exists()
+
+
 def test_a_key_refused_mid_run_is_a_fetch_error_without_the_key(tmp_path):
     src = source(tmp_path, Scripted((403, {"error": "Daily prices are reserved to admin accounts",
                                            "code": "admin_only"}), urllib.error.URLError(f"no route {KEY}"),

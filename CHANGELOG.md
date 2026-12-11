@@ -47,7 +47,10 @@ interface; backtests are unchanged.
 ### Added
 
 - `tradewind.live.daily.pwb_source`: `PwbDaily` (`check`, `daily`, `cached`, `listing`),
-  `PWB_API_KEY`, `TRADEWIND_PWB_API_URL`.
+  `PWB_API_KEY`, `TRADEWIND_PWB_API_URL`. A data API out of reach or too slow never holds the
+  run: 520-524 and time-outs are asked again, then the data API is taken as out of reach for
+  `down_for` seconds (600) across the session's workers (`PWB_UNREACHABLE.json`), and the other
+  symbols go stale at once with that reason.
 - `tradewind.live.daily.sources`: `DailySource`, `FetchError`, `register`, `resolve`,
   `available`, `external`, `source_grace`, `SHIPPED_SOURCES`.
 
