@@ -3,7 +3,15 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
-## 0.1.0 (unreleased)
+## 0.1.1
+
+### Fixed
+
+- `pwb` fresh-price source: requests now carry a `tradewind/<version>` user agent. The data API's CDN
+  refused the default `Python-urllib` agent with a 403 (error 1010), so `PwbDaily.check()` failed on a
+  valid admin key.
+
+## 0.1.0
 
 Live daily run: Tradewind talks to no data provider any more. The fresh prices' external
 daily-bars source is the PWB data API (`pwb`, shipped), or another source behind the same
