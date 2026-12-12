@@ -416,3 +416,35 @@ def test_listing_is_kept_only_when_complete(tmp_path):
     source(tmp_path, get).listing()
     source(tmp_path, get).listing()
     assert len(get.urls) == 2
+
+
+def test_requests_name_the_client_not_python_urllib(monkeypatch):
+    import urllib.request
+
+    from tradewind import __version__
+    from tradewind.live.daily import pwb_source
+
+    seen = {}
+
+    class _Resp:
+        status = 200
+
+        def read(self):
+            return b"{}"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout):
+        seen["ua"] = req.get_header("User-agent")
+        seen["key"] = req.get_header("Pwb-api-key")
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    pwb_source._http_get("https://example.test/v1/prices/daily", {"pwb-api-key": "k"}, 5.0)
+    assert seen["ua"].startswith(f"tradewind/{__version__}")
+    assert "Python-urllib" not in seen["ua"]
+    assert seen["key"] == "k"

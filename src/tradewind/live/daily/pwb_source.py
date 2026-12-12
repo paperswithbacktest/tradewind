@@ -64,8 +64,16 @@ DOWN_FILE = "PWB_UNREACHABLE.json"
 Getter = Callable[[str, dict, float], "tuple[int, str]"]
 
 
+def _user_agent() -> str:
+    from tradewind import __version__
+
+    return f"tradewind/{__version__} (+https://github.com/paperswithbacktest/tradewind)"
+
+
 def _http_get(url: str, headers: dict, timeout: float) -> tuple[int, str]:
-    req = urllib.request.Request(url, headers=headers)
+    # The data API sits behind a CDN that refuses the default "Python-urllib" agent
+    # (error 1010); name the client instead.
+    req = urllib.request.Request(url, headers={"User-Agent": _user_agent(), **headers})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # the configured data API
             return resp.status, resp.read().decode("utf-8")
