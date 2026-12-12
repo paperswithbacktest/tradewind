@@ -29,6 +29,15 @@ unchanged.
   documentation, tested on hand-written answers, never run against the real broker. The daily
   run is paper only (no live option on the command line); the adapter accepts the production
   URL only with `live=True` and `TRADEWIND_ALPACA_LIVE=1`.
+- `tradewind.live.tradier.TradierAdapter` (`docs/brokers/tradier.md`): US stocks and ETFs on a
+  Tradier **sandbox** account, by REST polling; the side (`sell_short`, `buy_to_cover`) chosen
+  from the position, the quota answer (HTTP 400) waited out on a read and a refusal on an order,
+  executions priced from the average fill price. **Experimental**: written from Tradier's
+  documentation, tested on hand-written answers, never run against Tradier or its sandbox. No
+  `--broker tradier` in the daily run (no opening-auction duration).
+- `RestClient`: a `form=` body (`application/x-www-form-urlencoded`), an authenticator may
+  rewrite the prepared request's `url` and `body` (a signature appended to the query), and the
+  error text is read from `msg`, `fault.faultstring` and `errors.error` as well as `message`.
 - `docs/brokers.md`: the plan for the other brokers (Tradier, Public, Webull, Charles Schwab,
   TradeStation, Tastytrade, Binance, Bybit, Coinbase, Bitfinex, dYdX, then FIX: a generic
   adapter and, on request, Bloomberg EMSX, Trading Technologies, Wolverine, Clear Street, SS&C

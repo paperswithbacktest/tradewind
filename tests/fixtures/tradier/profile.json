@@ -1,0 +1,4 @@
+{"_source": "hand-written from docs.tradier.com, Get User Profile (GET /v1/user/profile): the shape of its 200 response; not a recording",
+ "profile": {"id": "id-sandbox-test", "name": "Test User",
+  "account": {"account_number": "VA00000001", "classification": "individual", "date_created": "2026-01-02T00:00:00.000Z",
+              "day_trader": false, "option_level": 0, "status": "active", "type": "margin", "last_update_date": "2026-12-01T00:00:00.000Z"}}}

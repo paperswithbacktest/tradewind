@@ -32,6 +32,8 @@ interface may change.
 
 ::: tradewind.live.alpaca
 
+::: tradewind.live.tradier
+
 ::: tradewind.live.fake
 
 ## The daily run of a meta-portfolio

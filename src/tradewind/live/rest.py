@@ -295,13 +295,10 @@ class RestClient:
         self.auth = auth
         self.transport = transport or urllib_transport
         self.limiter = limiter
-        self.timeout = float(timeout)
-        self.retries = int(retries)
+        self.sleep, self.clock = sleep, clock
+        self.timeout, self.retries, self.max_wait = float(timeout), int(retries), float(max_wait)
         self.backoff = tuple(backoff)
-        self.max_wait = float(max_wait)
         self.headers = {"User-Agent": "tradewind", "Accept": "application/json", **(headers or {})}
-        self.sleep = sleep
-        self.clock = clock
         self.calls: collections.Counter = collections.Counter()
 
     def scrub(self, text: str) -> str:
@@ -333,21 +330,28 @@ class RestClient:
         return min(wait, self.max_wait)
 
     def request(self, method: str, path: str, params: Mapping[str, Any] | None = None, *,
-                json_body: Any = None, idempotent: bool | None = None, url: str | None = None):
+                json_body: Any = None, form: Mapping[str, Any] | None = None, idempotent: bool | None = None,
+                url: str | None = None):
         """Send one request and return the decoded JSON (``None`` for an empty body). A
         non-2xx answer raises ``RestError``. ``idempotent`` defaults to ``method`` in
-        GET/HEAD/DELETE."""
+        GET/HEAD/DELETE. ``form``: a body sent as ``application/x-www-form-urlencoded`` (instead
+        of ``json_body``). An authenticator may rewrite ``url`` and ``body`` of the prepared
+        request (a signature appended to the query): what it leaves there is what is sent."""
         method = method.upper()
         idem = method in ("GET", "HEAD", "DELETE") if idempotent is None else idempotent
         query = urllib.parse.urlencode({k: _form(v) for k, v in (params or {}).items() if v is not None})
         target = url or self.base_url + path
         full = target + (f"?{query}" if query else "")
-        body = None if json_body is None else json.dumps(json_body, separators=(",", ":")).encode()
+        if form is not None:
+            body = urllib.parse.urlencode({k: _form(v) for k, v in form.items() if v is not None}).encode()
+        else:
+            body = None if json_body is None else json.dumps(json_body, separators=(",", ":")).encode()
+        ctype = "application/x-www-form-urlencoded" if form is not None else "application/json"
         attempt, refreshed, after_401 = 0, False, False
         while True:
             req = PreparedRequest(method, full, path, query, body, dict(self.headers))
             if body is not None:
-                req.headers["Content-Type"] = "application/json"
+                req.headers["Content-Type"] = ctype
             try:
                 if self.auth is not None:
                     self.auth.apply(req, self.clock())
@@ -360,7 +364,7 @@ class RestClient:
             resp: HttpResponse | None = None
             error: RestError | None = None
             try:
-                resp = self.send_raw(method, full, req.headers, body)
+                resp = self.send_raw(method, req.url, req.headers, req.body)
             except RestError as exc:
                 error = exc
             if resp is not None:
@@ -383,8 +387,9 @@ class RestClient:
     def get(self, path: str, params: Mapping[str, Any] | None = None):
         return self.request("GET", path, params)
 
-    def post(self, path: str, body: Any = None, *, idempotent: bool = False):
-        return self.request("POST", path, json_body=body, idempotent=idempotent)
+    def post(self, path: str, body: Any = None, *, idempotent: bool = False, form: Mapping[str, Any] | None = None,
+             params: Mapping[str, Any] | None = None):
+        return self.request("POST", path, params, json_body=body, form=form, idempotent=idempotent)
 
     def delete(self, path: str, params: Mapping[str, Any] | None = None):
         return self.request("DELETE", path, params)
@@ -408,10 +413,29 @@ class RestClient:
         detail = ""
         try:
             data = json.loads(resp.text)
-            detail = str(data.get("message") or data.get("error") or "") if isinstance(data, dict) else ""
+            detail = _detail(data) if isinstance(data, dict) else ""
         except ValueError:
             detail = resp.text
         return self.scrub(f"HTTP {resp.status}" + (f": {detail}" if detail else ""))[:300]
+
+
+def _detail(data: Mapping) -> str:
+    """The human text of an error body, whichever way the broker words it: ``message``,
+    ``msg``, ``error``, ``fault.faultstring`` or ``errors.error`` (a string or a list)."""
+    for key in ("message", "msg", "error"):
+        if isinstance(data.get(key), str) and data[key]:
+            return data[key]
+    fault = data.get("fault")
+    if isinstance(fault, Mapping) and fault.get("faultstring"):
+        return str(fault["faultstring"])
+    errors = data.get("errors")
+    if isinstance(errors, Mapping):
+        errors = errors.get("error")
+    if isinstance(errors, str):
+        return errors
+    if isinstance(errors, list):
+        return "; ".join(str(e) for e in errors)
+    return ""
 
 
 def _form(value) -> str:

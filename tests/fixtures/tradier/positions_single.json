@@ -1,0 +1,2 @@
+{"_source": "hand-written from docs.tradier.com, Get Positions: with one position the list is one object; not a recording",
+ "positions": {"position": {"cost_basis": 1400.0, "date_acquired": "2026-12-01T14:30:00.000Z", "id": 130089, "quantity": 10.0, "symbol": "AAPL"}}}

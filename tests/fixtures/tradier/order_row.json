@@ -1,0 +1,4 @@
+{"_source": "hand-written from docs.tradier.com, Get Orders (GET /v1/accounts/{id}/orders): one order object and its fields; not a recording",
+ "id": 228749, "type": "market", "symbol": "AAPL", "side": "buy", "quantity": 10.0, "status": "open", "duration": "day",
+ "avg_fill_price": 0.0, "exec_quantity": 0.0, "last_fill_price": 0.0, "last_fill_quantity": 0.0, "remaining_quantity": 10.0,
+ "create_date": "2026-12-11T14:30:00.000Z", "transaction_date": "2026-12-11T14:30:00.000Z", "class": "equity", "tag": "tw-test-0001"}
