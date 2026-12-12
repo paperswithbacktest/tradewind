@@ -11,9 +11,9 @@ PYTHON="$HOME/venvs/tradewind/bin/python"    # the environment with tradewind (a
 META="$HOME/pwb-paper/meta.yaml"             # the meta-portfolio (its python: has pwb-toolbox)
 DIR="$HOME/pwb-paper"                        # state, proposals, reports
 BROKER="${BROKER:-sim}"                      # sim, ibkr (TWS / IB Gateway paper, port 7497 / 4002) or kraken
-FRESH_PRICES="${FRESH_PRICES:-alphavantage}" # the fresh-price sources; kraken for a crypto meta-portfolio
+FRESH_PRICES="${FRESH_PRICES:-ibkr}"         # the fresh-price sources (ibkr,pwb: the PWB data API, PWB_API_KEY); kraken for crypto
 
-# secrets stay out of this file: ALPHAVANTAGE_API_KEY=..., TRADEWIND_NOTIFY_CMD=... (optional)
+# secrets stay out of this file: PWB_API_KEY (--fresh-prices ibkr,pwb), TRADEWIND_NOTIFY_CMD=... (optional)
 ENV_FILE="$HOME/.config/tradewind/daily.env"
 if [ -f "$ENV_FILE" ]; then set -a; . "$ENV_FILE"; set +a; fi
 

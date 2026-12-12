@@ -9,9 +9,9 @@
     python -m tradewind.live.daily --meta meta.yaml --dir /tmp/replay --broker sim --replay 20
 
     # the PWB price datasets are monthly: complete them up to the last close (IB first, on a
-    # read-only connection of its own; AlphaVantage for the rest, key in ALPHAVANTAGE_API_KEY)
+    # read-only connection of its own; the PWB data API for the rest: pwb_source.py)
     python -m tradewind.live.daily --meta meta.yaml --dir ~/pwb-paper --broker ibkr --propose \
-        --fresh-prices ibkr,alphavantage
+        --fresh-prices ibkr,pwb
 
     # the whole day in one command, safe to repeat, for a scheduler (report, alerts, exit code)
     python -m tradewind.live.daily.session --meta meta.yaml --dir ~/pwb-paper --broker sim --send
@@ -48,9 +48,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--as-of", default=None, help="the close to trade from (default: the data's last close)")
     p.add_argument("--allow-stale", action="store_true", help="trade a sleeve whose last close is older")
     p.add_argument("--fresh-prices", default=None, metavar="SOURCES",
-                   help="complete the monthly price datasets up to the last close: ibkr,alphavantage (IB first, "
-                        "AlphaVantage for the rest), alphavantage, ibkr, or none (AlphaVantage's key in "
-                        "ALPHAVANTAGE_API_KEY); kraken: crypto closes from Kraken's public data (no key)")
+                   help="complete the monthly price datasets up to the last close: ibkr (IB's bars, on a "
+                        "read-only connection of the run's own), kraken (crypto closes from Kraken's public "
+                        "data, no key), pwb (the PWB data API, PWB_API_KEY of an admin account), NAME "
+                        "(another daily-bars source, tradewind.live.daily.sources), in the order asked, "
+                        "e.g. ibkr,pwb; or none")
     g = p.add_argument_group("meta-portfolio overrides")
     g.add_argument("--capital", type=float)
     g.add_argument("--capital-currency", help="the currency of --capital / capital: USD, or the account's (default)")

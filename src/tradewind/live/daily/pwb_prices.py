@@ -4,7 +4,7 @@
         [--fresh-prices CACHE [--session D] [--fresh-config JSON]]
 
 In the environment that has pwb-toolbox: ``pwb_toolbox.datasets.get_pricing`` (completed with
-AlphaVantage's bars with ``--fresh-prices``, as the strategies' loads are). Used for the
+the fresh-price sources' bars with ``--fresh-prices``, as the strategies' loads are). Used for the
 prices of an index's substitute that no sleeve holds (``SPX`` -> ``SPY``, ``VIX`` -> ``VIXY``).
 Writes ``{"prices": {symbol: {date: [open, close]}}}``, or ``{"error": ...}``.
 """

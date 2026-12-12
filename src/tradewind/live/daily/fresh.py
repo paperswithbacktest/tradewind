@@ -1,28 +1,30 @@
 """Fresh closes for the daily run: the PWB price datasets completed up to the last close.
 
 The PWB daily price datasets are refreshed once a month, and the runner refuses to propose on
-data more than a few days old. With ``--fresh-prices alphavantage`` each strategy's price
-loads are completed, in its own process, with the bars AlphaVantage has after the dataset's
-last day -- for the symbols the strategies ask for, nothing else.
+data more than a few days old. With ``--fresh-prices`` each strategy's price loads are
+completed, in its own process, with the bars of the listed sources after the dataset's last
+day -- for the symbols the strategies ask for, nothing else: IB's bars collected by the run
+(``ibkr``, ``ib_prices.py``), Kraken's public data for crypto (``kraken``), then the one
+external daily-bars source listed, if any (a separate package, ``sources.py``: Tradewind
+ships none).
 
 How a series is continued (the rule of the data pipeline's vendor tail):
 
-* the bars come from ``TIME_SERIES_DAILY_ADJUSTED`` (``outputsize=compact``, the last 100
-  sessions) for stocks and ETFs, ``FX_DAILY`` for currency pairs, ``DIGITAL_CURRENCY_DAILY``
-  for crypto. A share class written with a dot (``PBR.A``) is asked as AlphaVantage writes it
-  (``PBR-A``) first. Commodities have no source here; a bond or an index has one only through
-  a public daily series of the same quantity (``public_prices.py``: ``US10Y`` from FRED's
-  ``DGS10``, ``DE10Y``, ``CA10Y``, ``JP10Y``, ``GB10Y`` from their central bank or finance
-  ministry, ``VIX`` from ``VIXCLS``; off with ``fresh_public_series: false``) or through
-  its *proxy* ETF (below). When IB's own index levels are refused, the public series is
-  still tried before the symbol is left stale;
+* the bars are the source's recent daily bars with an adjusted close for stocks and ETFs, the
+  daily rates for currency pairs, the daily closes in USD for crypto. Commodities have no
+  source here; a bond or an index has one only through IB's own index levels, a public daily
+  series of the same quantity (``public_prices.py``: ``US10Y`` from FRED's ``DGS10``,
+  ``DE10Y``, ``CA10Y``, ``JP10Y``, ``GB10Y`` from their central bank or finance ministry,
+  ``VIX`` from ``VIXCLS``; off with ``fresh_public_series: false``) or its *proxy* ETF
+  (below). When IB's own index levels are refused, the public series is still tried before
+  the symbol is left stale;
 * the chain factor ``k`` is the ratio of the two adjusted closes on the *anchor*, the last
   common day before the dataset's last bar (that bar may be a partial one: the monthly source
   is sometimes downloaded during the session). The dataset's history up to the anchor is
   divided by ``k``, as a whole: its returns are kept, and a dividend or a split between the
   two cut-offs is chained the way an adjusted series takes a new event -- nothing is
-  "un-adjusted" at the junction. The bars after the anchor are AlphaVantage's own, so the
-  last close is the price the account trades at (a split since the dataset's cut-off would
+  "un-adjusted" at the junction. The bars after the anchor are the source's own, so the last
+  close is the price the account trades at (a split since the dataset's cut-off would
   otherwise size every order in pre-split shares);
 * the check: ``k`` must agree to the tolerance of the symbol's kind (``DEFAULT_TOLERANCE``:
   0.5 % for stocks, ETFs, crypto and the major currencies, 1.5 % for the other currencies,
@@ -30,8 +32,8 @@ How a series is continued (the rule of the data pipeline's vendor tail):
   changes it, by kind or by symbol) on the anchor and the common days before it. When it does
   not, the two sources do not quote the same series (a reused ticker, a split one of them
   missed) and the symbol is refused;
-* the dataset's last bar and everything after the anchor are replaced by AlphaVantage's
-  bars; bars after the last completed US session are never taken.
+* the dataset's last bar and everything after the anchor are replaced by the source's bars;
+  bars after the last completed US session are never taken.
 
 **Indices through a proxy ETF.** ``Indices-Daily-Price`` has no daily source, but an index
 with a proxy (``proxies``: by default the ETF substitutes of the meta-portfolio, ``SPX`` ->
@@ -49,46 +51,27 @@ be fed a level that drifts away from it.
 A symbol is *live* when its last bar is within ``LIVE_WINDOW_DAYS`` of the session asked for
 (older: a delisted name, left as it is). A live symbol that still ends before the market's
 last close after the top-up is *stale*, with a cause (``CAUSES``): delisted or listed anew
-according to AlphaVantage's ``LISTING_STATUS`` (read once a session, only when a stock is
-stale), the two sources disagree, AlphaVantage does not know it or has no recent bar (a
-silent source), no source for the dataset. With ``strict`` (the meta-portfolio's
+according to the source's listing (``DailySource.listing``, read once a session, only when a
+stock is stale), the two sources disagree, the source does not know it or has no recent bar
+(a silent source), no source for the dataset. With ``strict`` (the meta-portfolio's
 ``stale_symbol_policy: block``) the strategy is stopped (``StalePrices``) and the run proposes
 nothing; otherwise its rows are left as they are (the strategy runs on them, the symbol's
 price frozen at its last bar) and the run decides what to do with the symbol
 (``runner.py``).
-
-Responses are cached on disk per session (``CACHE/DATE/FUNCTION/SYMBOL.json``): a second
-strategy, or a rerun after an error, does not call the API again for a symbol already read.
-The key is read from ``ALPHAVANTAGE_API_KEY`` and is never written to a file or a message;
-the request rate is ``ALPHAVANTAGE_RPM`` per minute (75 by default, the smallest premium
-plan). An empty answer (``{}``: seen on 2026-11-20 for TLT, which answered normally a few
-minutes later -- a burst the API drops rather than a symbol it does not know) is asked again
-after 5, 10 then 20 seconds before the symbol is given up.
 """
+
 
 from __future__ import annotations
 
-import csv
 import datetime as _dt
-import io
-import json
 import math
 import numbers
-import os
-import re
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 
 import pandas as pd
 
-KEY_ENV = "ALPHAVANTAGE_API_KEY"
-RPM_ENV = "ALPHAVANTAGE_RPM"
-FUNCTION_ENV = "ALPHAVANTAGE_EQUITY_FUNCTION"   # TIME_SERIES_DAILY_ADJUSTED (default) or TIME_SERIES_DAILY
-URL = "https://www.alphavantage.co/query"
+from .sources import DailySource, FetchError, external, resolve
 
 TOLERANCE = 0.005           # the chain factor must agree to this on the common days (stocks)
 CHECK_DAYS = 5              # common days, up to the anchor, the factor is checked on
@@ -115,13 +98,13 @@ TRACKING_PROXIES = {"SPX": ("SPY", "IVV", "VOO", "SPLG"), "NDX": ("QQQ", "QQQM")
                     "DJI": ("DIA",), "INDU": ("DIA",)}
 #: why a symbol stays stale (``FreshPrices.causes``)
 CAUSES = {
-    "delisted": "delisted (AlphaVantage LISTING_STATUS)",
-    "relisted": "the ticker was listed anew (AlphaVantage LISTING_STATUS): another security",
+    "delisted": "delisted (the source's listing)",
+    "relisted": "the ticker was listed anew (the source's listing): another security",
     "diverged": "the two sources disagree",
-    "unknown": "unknown to AlphaVantage",
-    "silent": "AlphaVantage has no bar after it either (a silent source: halted, renamed?)",
+    "unknown": "unknown to the daily-bars source",
+    "silent": "the daily-bars source has no bar after it either (a silent source: halted, renamed?)",
     "no_source": "no fresh source for this dataset",
-    "fetch_error": "AlphaVantage could not be read",
+    "fetch_error": "the daily-bars source could not be read",
     "lagged": "the public daily source publishes a day's value a business day or more later (public_prices.py)",
 }
 
@@ -143,10 +126,6 @@ class StalePrices(RuntimeError):
     """Live symbols still behind the market's last close after the top-up."""
 
 
-class FetchError(RuntimeError):
-    """AlphaVantage could not be read for a symbol (network, throttle, refused endpoint)."""
-
-
 def last_close_session(now: _dt.datetime | None = None) -> str:
     """The last weekday session whose close has passed in New York (holidays: the data's
     business, see ``FreshPrices.market_close``)."""
@@ -165,247 +144,6 @@ def last_close_session(now: _dt.datetime | None = None) -> str:
 
 
 # --------------------------------------------------------------------------------------------- #
-# The API                                                                                       #
-# --------------------------------------------------------------------------------------------- #
-def _http_get(url: str, timeout: float = 30.0) -> str:
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
-        return resp.read().decode("utf-8")
-
-
-def _number(x) -> float:
-    try:
-        return float(x)
-    except (TypeError, ValueError):
-        return math.nan
-
-
-def parse_daily(kind: str, payload: dict) -> pd.DataFrame | None:
-    """``date, open, high, low, close, adj_close, volume`` (dates as ISO strings, oldest
-    first) from an AlphaVantage daily payload; None when it holds no series."""
-    series_key = next((k for k in payload if k.startswith("Time Series")), None)
-    if series_key is None:
-        return None
-    rows = []
-    for day, bar in payload[series_key].items():
-        def pick(name: str, bar=bar) -> float:
-            keys = [k for k in bar if name in k.lower()]
-            usd = [k for k in keys if "(usd)" in k.lower()]
-            return _number(bar[(usd or keys)[0]]) if keys else math.nan
-        raw = [k for k in bar if "close" in k.lower() and "adjusted" not in k.lower()]
-        usd = [k for k in raw if "(usd)" in k.lower()]
-        close = _number(bar[(usd or raw)[0]]) if raw else math.nan
-        # TIME_SERIES_DAILY, FX_DAILY and crypto have no adjusted close: the close is it
-        adj = _number(bar["5. adjusted close"]) if "5. adjusted close" in bar else close
-        rows.append({"date": day, "open": pick("open"), "high": pick("high"), "low": pick("low"),
-                     "close": close, "adj_close": adj, "volume": pick("volume")})
-    if not rows:
-        return None
-    frame = pd.DataFrame(rows).sort_values("date").reset_index(drop=True)
-    return frame
-
-
-class AlphaVantage:
-    """A daily-bars client with a per-session disk cache, a request rate and retries.
-
-    ``get``: a function ``url -> text`` (tests pass a fake one); ``sleep`` and ``clock`` too.
-    """
-
-    def __init__(self, cache_dir: str, session: str, *, key: str | None = None, rpm: float | None = None,
-                 equity_function: str | None = None, get: Callable[[str], str] | None = None,
-                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-                 retries: int = 4, throttle_rounds: int = 5, empty_retries: int = 3, empty_backoff: float = 5.0,
-                 log=print, grace: dict | None = None, wall: Callable[[], float] = time.time):
-        self.key = key if key is not None else os.environ.get(KEY_ENV, "")
-        self.rpm = float(rpm or os.environ.get(RPM_ENV) or 75)
-        self.equity_function = equity_function or os.environ.get(FUNCTION_ENV) or "TIME_SERIES_DAILY_ADJUSTED"
-        self.cache_dir = os.path.join(os.path.expanduser(cache_dir), session)
-        self.get = get or _http_get
-        self.sleep, self.clock = sleep, clock
-        self.retries, self.throttle_rounds = retries, throttle_rounds
-        self.empty_retries, self.empty_backoff = empty_retries, empty_backoff
-        self.log = log
-        self.calls = 0
-        self._last_call: float | None = None
-        self.session = session
-        self.grace = dict(grace or {})          # minutes after the close before the day's bar is final
-        self.wall = wall                        # the time a file is written at (epoch seconds)
-
-    # -- plumbing ----------------------------------------------------------------------------
-    def _redact(self, text: str) -> str:
-        return text.replace(self.key, "***") if self.key else text
-
-    def _wait_turn(self) -> None:
-        gap = 60.0 / self.rpm
-        if self._last_call is not None:
-            wait = self._last_call + gap - self.clock()
-            if wait > 0:
-                self.sleep(wait)
-        self._last_call = self.clock()
-
-    def _request(self, params: dict) -> dict:
-        if not self.key:
-            raise FetchError(f"no AlphaVantage key: set {KEY_ENV}")
-        url = URL + "?" + urllib.parse.urlencode({**params, "apikey": self.key})
-        attempt = throttled = empty = 0
-        while True:
-            self._wait_turn()
-            self.calls += 1
-            try:
-                text = self.get(url)
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                attempt += 1
-                if attempt > self.retries:
-                    raise FetchError(self._redact(f"{type(exc).__name__}: {exc}")) from None
-                self.sleep(2.0 ** attempt)
-                continue
-            try:
-                payload = json.loads(text)
-            except ValueError:
-                attempt += 1
-                if attempt > self.retries:
-                    raise FetchError("the answer is not JSON") from None
-                self.sleep(2.0 ** attempt)
-                continue
-            if not payload or not isinstance(payload, dict):
-                # ``{}`` (or ``[]``): a burst dropped by the API, not an unknown symbol --
-                # the same request answers a few seconds later
-                empty += 1
-                if empty > self.empty_retries:
-                    return {}
-                wait = self.empty_backoff * 2.0 ** (empty - 1)
-                self.log(f"[prices] AlphaVantage gave an empty answer for {params.get('symbol') or params.get('from_symbol', '')}"
-                         f"{params.get('to_symbol', '')}: asked again in {wait:g} s")
-                self.sleep(wait)
-                continue
-            note = " ".join(str(payload.get(k, "")) for k in ("Note", "Information")).lower()
-            if "premium" in note:
-                raise FetchError(f"{params['function']} is not in this AlphaVantage plan")
-            if "frequency" in note or "rate limit" in note or "requests per" in note:
-                throttled += 1
-                if throttled > self.throttle_rounds:
-                    raise FetchError("AlphaVantage keeps throttling the requests")
-                self.sleep(60.0)
-                continue
-            return payload
-
-    def _params(self, kind: str, symbol: str) -> dict | None:
-        if kind == "equity":
-            return {"function": self.equity_function, "symbol": symbol, "outputsize": "compact"}
-        if kind == "fx":
-            if not re.fullmatch(r"[A-Z]{6}", symbol):
-                return None
-            return {"function": "FX_DAILY", "from_symbol": symbol[:3], "to_symbol": symbol[3:],
-                    "outputsize": "compact"}
-        if kind == "crypto":
-            base = symbol[:-3] if symbol.endswith("USD") and len(symbol) > 3 else symbol
-            return {"function": "DIGITAL_CURRENCY_DAILY", "symbol": base, "market": "USD"}
-        return None
-
-    # -- the bars ----------------------------------------------------------------------------
-    def _path(self, kind: str, symbol: str) -> str | None:
-        params = self._params(kind, symbol)
-        if params is None:
-            return None
-        return os.path.join(self.cache_dir, params["function"], re.sub(r"[^A-Za-z0-9._-]", "_", symbol) + ".json")
-
-    def _final(self, kind: str, frame: pd.DataFrame | None, fetched: float) -> pd.DataFrame | None:
-        """``frame`` without the session's bar when it was read before that bar is final
-        (``ib_prices.bar_complete_at``: the close plus the grace)."""
-        from .ib_prices import drop_unfinished
-
-        return drop_unfinished(frame, "equity" if kind == "equity" else kind, self.session, fetched, self.grace)
-
-    def cached(self, kind: str, symbol: str) -> pd.DataFrame | None:
-        """The bars already in the cache for ``symbol``, or None; never asks the API."""
-        path = self._path(kind, symbol)
-        if path is None or not os.path.exists(path):
-            return None
-        try:
-            with open(path, encoding="utf-8") as fh:
-                payload = json.load(fh)
-        except (OSError, ValueError):
-            return None
-        return None if "Error Message" in payload else self._final(kind, parse_daily(kind, payload),
-                                                                    os.path.getmtime(path))
-
-    def daily(self, kind: str, symbol: str) -> pd.DataFrame | None:
-        """The symbol's recent daily bars, or None when AlphaVantage does not know it.
-        Raises ``FetchError`` when it could not be read (nothing is cached then). A share
-        class written with a dot (``PBR.A``) is asked as ``PBR-A`` first (AlphaVantage's
-        way), then as it is. The session's bar is kept only when the answer was read after
-        it is final (the close plus the grace); a cached answer read before is asked again
-        once that time has passed."""
-        from .ib_prices import bar_complete_at
-
-        params = self._params(kind, symbol)
-        if params is None:
-            return None
-        safe = re.sub(r"[^A-Za-z0-9._-]", "_", symbol)
-        path = os.path.join(self.cache_dir, params["function"], safe + ".json")
-        done = bar_complete_at(kind, self.session, self.grace) if kind in ("equity", "fx") else None
-        if done is not None and os.path.exists(path) and os.path.getmtime(path) < done <= self.wall():
-            os.remove(path)                         # read before the bar was final: ask again
-        if os.path.exists(path):
-            with open(path, encoding="utf-8") as fh:
-                payload = json.load(fh)
-        else:
-            payload = {}
-            names = [symbol.replace(".", "-"), symbol] if kind == "equity" and "." in symbol else [symbol]
-            for name in names:
-                payload = self._request(dict(params, symbol=name) if kind == "equity" else params)
-                if "Error Message" not in payload:
-                    break
-            if not payload:
-                raise FetchError(f"empty answer for {symbol} after {self.empty_retries + 1} tries")
-            if "Error Message" not in payload and parse_daily(kind, payload) is None:
-                raise FetchError(f"unexpected answer for {symbol}: {sorted(payload)[:3]}")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh)
-            os.replace(tmp, path)
-            stamp = self.wall()
-            os.utime(path, (stamp, stamp))          # the time it was read: the day's bar rule
-        if "Error Message" in payload:
-            return None
-        return self._final(kind, parse_daily(kind, payload), os.path.getmtime(path))
-
-    def listing(self) -> dict[str, dict]:
-        """AlphaVantage's ``LISTING_STATUS``, active and delisted, ``{symbol: row}`` (a delisted
-        row wins over an active one only when no active row has the symbol). Read once a
-        session (cached); ``{}`` when it cannot be read -- it only explains a stale symbol."""
-        out: dict[str, dict] = {}
-        for state in ("delisted", "active"):
-            path = os.path.join(self.cache_dir, "LISTING_STATUS", state + ".csv")
-            text = ""
-            if os.path.exists(path):
-                with open(path, encoding="utf-8") as fh:
-                    text = fh.read()
-            elif self.key:
-                url = URL + "?" + urllib.parse.urlencode({"function": "LISTING_STATUS", "state": state,
-                                                          "apikey": self.key})
-                self._wait_turn()
-                self.calls += 1
-                try:
-                    text = self.get(url)
-                except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                    self.log(self._redact(f"[prices] LISTING_STATUS {state} not read: {exc}"))
-                    continue
-                if not text.startswith("symbol,"):
-                    continue
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                tmp = path + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    fh.write(text)
-                os.replace(tmp, path)
-            for row in csv.DictReader(io.StringIO(text)):
-                sym = row.get("symbol") or ""
-                if sym and (state == "active" or sym not in out):
-                    out[sym] = dict(row, state=state)
-        return out
-
-
-# --------------------------------------------------------------------------------------------- #
 # The splice                                                                                    #
 # --------------------------------------------------------------------------------------------- #
 @dataclass
@@ -416,9 +154,9 @@ class Splice:
     last_after: str = ""
     bars: int = 0
     anchor: str = ""
-    factor: float = math.nan        # PWB adjusted close / AlphaVantage adjusted close on the anchor
+    factor: float = math.nan        # PWB adjusted close / the source's adjusted close on the anchor
     spread: float = math.nan        # largest relative gap of the factor on the checked common days
-    last_bar_gap: float = math.nan  # the dataset's last bar against AlphaVantage's, once chained
+    last_bar_gap: float = math.nan  # the dataset's last bar against the source's, once chained
     reason: str = ""
     source: str = ""                # an index: the proxy ETF whose returns continue it
     approximate: bool = False       # an index chained on a proxy that does not track it (unchecked)
@@ -437,7 +175,7 @@ def _like(value, template):
 
 def splice(rows: pd.DataFrame, fresh: pd.DataFrame, session: str, *, tolerance: float = TOLERANCE,
            check_days: int = CHECK_DAYS) -> tuple[pd.DataFrame, Splice]:
-    """One symbol's dataset rows continued with ``fresh`` (AlphaVantage, ``parse_daily``).
+    """One symbol's dataset rows continued with ``fresh`` (a source's bars, ``DailySource.daily``).
 
     ``rows`` is adjusted (``close`` is the adjusted close) unless it has an ``adj_close``
     column (a load with ``adjust=False``). Returns the new rows and what was done.
@@ -455,26 +193,26 @@ def splice(rows: pd.DataFrame, fresh: pd.DataFrame, session: str, *, tolerance: 
         return rows.drop(columns="_iso"), out
     pwb_level = rows.set_index("_iso")[level_col]
     pwb_level = pwb_level[~pwb_level.index.duplicated(keep="last")]
-    av = fresh.set_index("date")
-    common = [d for d in av.index if d in pwb_level.index and pwb_level[d] > 0]
+    bars = fresh.set_index("date")
+    common = [d for d in bars.index if d in pwb_level.index and pwb_level[d] > 0]
     if not common:
         out.status, out.reason = "refused", "no common day with the dataset"
         return rows.drop(columns="_iso"), out
     before_last = [d for d in common if d < last_before]
     anchor = before_last[-1] if before_last else common[-1]
     checked = [d for d in common if d <= anchor][-check_days:]
-    factors = [float(pwb_level[d] / av.loc[d, "adj_close"]) for d in checked]
+    factors = [float(pwb_level[d] / bars.loc[d, "adj_close"]) for d in checked]
     k = factors[-1]
     out.anchor, out.factor = anchor, k
     out.spread = max(abs(f / k - 1.0) for f in factors)
-    if last_before in av.index and last_before != anchor:
-        out.last_bar_gap = float(pwb_level[last_before] / (k * av.loc[last_before, "adj_close"]) - 1.0)
+    if last_before in bars.index and last_before != anchor:
+        out.last_bar_gap = float(pwb_level[last_before] / (k * bars.loc[last_before, "adj_close"]) - 1.0)
     if out.spread > tolerance:
         out.status = "refused"
         out.reason = (f"the two sources disagree: chain factor {k:.6f} moves by {out.spread:.2%} "
                       f"over {len(checked)} common days (tolerance {tolerance:.2%})")
         return rows.drop(columns="_iso"), out
-    new = av[av.index > anchor]
+    new = bars[bars.index > anchor]
     template = rows.iloc[-1]
     adjusted = level_col == "close"
     records = []
@@ -500,7 +238,7 @@ def splice(rows: pd.DataFrame, fresh: pd.DataFrame, session: str, *, tolerance: 
     kept = rows[rows["_iso"] <= anchor].drop(columns="_iso")
     for col in (("open", "high", "low", "close") if adjusted else ("adj_close",)):
         if col in kept.columns:
-            kept[col] = kept[col] / k            # the history onto AlphaVantage's adjustment
+            kept[col] = kept[col] / k            # the history onto the source's adjustment
     added = pd.DataFrame(records, columns=kept.columns)
     for col in ("open", "high", "low", "close", "adj_close", "volume"):
         if col not in added:
@@ -516,8 +254,8 @@ def splice(rows: pd.DataFrame, fresh: pd.DataFrame, session: str, *, tolerance: 
 def chain_proxy(rows: pd.DataFrame, proxy: pd.DataFrame, session: str, *, proxy_symbol: str,
                 tolerance: float = DEFAULT_TOLERANCE["index"], check_days: int = CHECK_DAYS,
                 checked: bool = True) -> tuple[pd.DataFrame, Splice]:
-    """An index's dataset rows continued with ``proxy``'s returns (an ETF's AlphaVantage bars,
-    ``parse_daily``), chained on the index's level at the anchor.
+    """An index's dataset rows continued with ``proxy``'s returns (an ETF's daily bars,
+    ``DailySource.daily``), chained on the index's level at the anchor.
 
     The anchor is chosen as in ``splice`` (the last common day before the index's last bar);
     the history up to it keeps its levels, every later bar is the ETF's bar times
@@ -538,15 +276,15 @@ def chain_proxy(rows: pd.DataFrame, proxy: pd.DataFrame, session: str, *, proxy_
         return rows.drop(columns="_iso"), out
     level = rows.set_index("_iso")[level_col]
     level = level[~level.index.duplicated(keep="last")]
-    av = proxy.set_index("date")
-    common = [d for d in av.index if d in level.index and level[d] > 0]
+    bars = proxy.set_index("date")
+    common = [d for d in bars.index if d in level.index and level[d] > 0]
     if not common:
         out.status, out.reason = "refused", f"no common day with {proxy_symbol}"
         return rows.drop(columns="_iso"), out
     before_last = [d for d in common if d < last_before]
     anchor = before_last[-1] if before_last else common[-1]
     days = [d for d in common if d <= anchor][-check_days:]
-    ratios = [float(level[d] / av.loc[d, "adj_close"]) for d in days]
+    ratios = [float(level[d] / bars.loc[d, "adj_close"]) for d in days]
     k = ratios[-1]
     out.anchor, out.factor = anchor, k
     out.spread = max(abs(r / k - 1.0) for r in ratios)
@@ -555,7 +293,7 @@ def chain_proxy(rows: pd.DataFrame, proxy: pd.DataFrame, session: str, *, proxy_
         out.reason = (f"{symbol} and {proxy_symbol} disagree: their ratio moves by {out.spread:.2%} over "
                       f"{len(days)} common days (tolerance {tolerance:.2%})")
         return rows.drop(columns="_iso"), out
-    new = av[av.index > anchor]
+    new = bars[bars.index > anchor]
     template = rows.iloc[-1]
     records = []
     for day, bar in new.iterrows():
@@ -602,9 +340,10 @@ class FreshPrices:
     returns; ``approximate``: the indices whose proxy is chained although it does not track
     them (``TRACKING_PROXIES``). ``ib``: the bars the run collected from IB
     (``ib_prices.IBPriceCache``), asked first for stocks, ETFs, forex and the indices it has;
-    ``av``: AlphaVantage is asked for what IB does not give (``False``: nothing else)."""
+    ``client``: the external daily-bars source (``sources.DailySource``), asked for what IB
+    and Kraken do not give (None: nothing else)."""
 
-    client: AlphaVantage
+    client: DailySource | None
     session: str
     log: Callable = print
     strict: bool = True
@@ -617,11 +356,10 @@ class FreshPrices:
     not_covered: dict = field(default_factory=dict)    # symbol -> dataset
     inactive: set = field(default_factory=set)
     ib: object | None = None                           # ib_prices.IBPriceCache
-    av: bool = True
     kraken: object | None = None                       # kraken_prices.KrakenPriceCache (crypto)
-    served: dict = field(default_factory=dict)         # symbol -> "ibkr" | "alphavantage"
+    served: dict = field(default_factory=dict)         # symbol -> "ibkr" | "kraken" | the source's name
     ib_fallbacks: dict = field(default_factory=dict)   # symbol -> why IB did not serve it
-    crosscheck: dict = field(default_factory=dict)     # symbol -> {date, ib, av, gap}: both sources at hand
+    crosscheck: dict = field(default_factory=dict)     # symbol -> {date, ib, source, gap}: both sources at hand
     fred: object | None = None                         # public_prices.PublicClient: public daily signal series
     public: dict = field(default_factory=dict)         # symbol -> public_prices.PublicSplice
     _market: str | None = None
@@ -631,25 +369,38 @@ class FreshPrices:
     @classmethod
     def from_env(cls, cache_dir: str, session: str | None = None, log=print, *, strict: bool = True,
                  tolerance: dict | None = None, proxies: dict | None = None, approximate=(),
-                 sources=("alphavantage",), grace: dict | None = None, public: bool = True,
+                 sources=(), grace: dict | None = None, public: bool = True,
                  **client_kwargs) -> FreshPrices:
+        """``sources``: ``ibkr``, ``kraken`` and at most one external source, found by its name
+        (``sources.resolve``) and built with ``client_kwargs`` and the whole ``grace`` table."""
         from .ib_prices import IBPriceCache
         from .public_prices import PublicClient
 
         session = session or last_close_session()
-        sources = tuple(sources or ("alphavantage",))
+        sources = tuple(sources or ())
+        name = external(sources)
         ib = IBPriceCache(cache_dir, session, grace) if "ibkr" in sources else None
         kraken = None
         if "kraken" in sources:
             from .kraken_prices import KrakenPriceCache
 
             kraken = KrakenPriceCache(cache_dir, session, float((grace or {}).get("crypto", 5.0)))
-        av_grace = {k: v for k, v in (grace or {}).items() if not k.startswith("av_")}
-        av_grace.update({k[3:]: v for k, v in (grace or {}).items() if k.startswith("av_")})
-        return cls(AlphaVantage(cache_dir, session, log=log, grace=av_grace, **client_kwargs), session, log=log,
+        client = (resolve(name)(cache_dir, session, log=log, grace=dict(grace or {}), **client_kwargs)
+                  if name else None)
+        return cls(client, session, log=log,
                    strict=strict, tolerance=dict(tolerance or {}), proxies=dict(proxies or {}),
-                   approximate=set(approximate), ib=ib, av="alphavantage" in sources, kraken=kraken,
+                   approximate=set(approximate), ib=ib, kraken=kraken,
                    fred=PublicClient(cache_dir, session, log=log) if public else None)
+
+    @property
+    def label(self) -> str:
+        """How the messages name the external source."""
+        return str(getattr(self.client, "label", None) or "the daily-bars source")
+
+    @property
+    def listing_label(self) -> str:
+        """How the messages name the source's listing (``DailySource.listing``)."""
+        return str(getattr(self.client, "listing_label", None) or f"{self.label} listing")
 
     def _ib(self, kind: str, symbol: str) -> pd.DataFrame | None:
         """IB's bars for ``symbol`` when the run collected them and they reach the session."""
@@ -661,23 +412,23 @@ class FreshPrices:
         return frame
 
     def _cross(self, kind: str, symbol: str, ib: pd.DataFrame) -> None:
-        """IB's last close against AlphaVantage's when AlphaVantage's answer is already in the
+        """IB's last close against the external source's when its answer is already in the
         cache (never asked for it): logged, kept in the summary."""
-        av = self.client.cached(kind, symbol) if kind in ("equity", "fx") else None
-        if av is None or av.empty:
+        bars = self.client.cached(kind, symbol) if self.client is not None and kind in ("equity", "fx") else None
+        if bars is None or bars.empty:
             return
-        common = sorted(set(ib["date"]) & set(av["date"]))
+        common = sorted(set(ib["date"]) & set(bars["date"]))
         if not common:
             return
         day = common[-1]
-        a = float(av.loc[av["date"] == day, "close"].iloc[-1])
+        a = float(bars.loc[bars["date"] == day, "close"].iloc[-1])
         b = float(ib.loc[ib["date"] == day, "close"].iloc[-1])
         if not (a > 0 and b > 0):
             return
         gap = b / a - 1.0
-        self.crosscheck[symbol] = {"date": day, "ib": b, "av": a, "gap": gap}
+        self.crosscheck[symbol] = {"date": day, "ib": b, "source": a, "gap": gap}
         if abs(gap) > TOLERANCE:
-            self.log(f"[prices] {symbol}: IB {b:g} against AlphaVantage {a:g} on {day} ({gap:+.2%})")
+            self.log(f"[prices] {symbol}: IB {b:g} against {self.label} {a:g} on {day} ({gap:+.2%})")
 
     def _kraken(self, kind: str, symbol: str) -> pd.DataFrame | None:
         """Kraken's daily bars for a crypto ``symbol`` when the run collected them."""
@@ -697,18 +448,18 @@ class FreshPrices:
                 else:
                     self.served[symbol] = "ibkr"
                     self._cross(kind, symbol, bars)
-            elif not self.av:
+            elif self.client is None:
                 raise FetchError(f"no listed source served it ({self.ib_fallbacks.get(symbol, 'not asked')}) and "
-                                 "alphavantage is not in --fresh-prices")
+                                 "no daily-bars source is in --fresh-prices")
             else:
                 bars = self.client.daily(kind, symbol)
                 if bars is not None:
-                    self.served[symbol] = "alphavantage"
+                    self.served[symbol] = self.client.name
             self._memo[(kind, symbol)] = bars
         return self._memo[(kind, symbol)]
 
     def market_close(self) -> str:
-        """The market's last close: SPY's last AlphaVantage bar (a holiday has none), capped
+        """The market's last close: SPY's last bar (a holiday has none), capped
         at the session."""
         if self._market is None:
             try:
@@ -725,14 +476,15 @@ class FreshPrices:
 
     def _explain(self, symbols: list[str]) -> None:
         """Put the delisted and relisted stocks among ``symbols`` under their cause
-        (AlphaVantage's LISTING_STATUS, read once and only when needed)."""
+        (the source's listing, read once and only when needed)."""
         if not symbols:
             return
         if self._listing is None:
             try:
-                self._listing = self.client.listing()
+                listing = getattr(self.client, "listing", None)
+                self._listing = dict(listing() or {}) if listing is not None else {}
             except Exception as exc:  # noqa: BLE001 - an explanation, never a reason to stop
-                self.log(f"[prices] LISTING_STATUS not read: {type(exc).__name__}: {exc}")
+                self.log(f"[prices] {self.listing_label} not read: {type(exc).__name__}: {exc}")
                 self._listing = {}
         for s in symbols:
             info = self.stale_info[s]
@@ -742,10 +494,10 @@ class FreshPrices:
             delisted, ipo = str(row.get("delistingDate") or ""), str(row.get("ipoDate") or "")
             if row.get("state") == "delisted" and delisted[:4].isdigit():
                 self._mark_stale(s, info["dataset"], info["last"], "delisted",
-                                 f"delisted on {delisted} (AlphaVantage LISTING_STATUS)")
+                                 f"delisted on {delisted} ({self.listing_label})")
             elif ipo[:4].isdigit() and ipo > info["last"]:
                 self._mark_stale(s, info["dataset"], info["last"], "relisted",
-                                 f"the ticker was listed anew on {ipo} (AlphaVantage LISTING_STATUS: "
+                                 f"the ticker was listed anew on {ipo} ({self.listing_label}: "
                                  f"{row.get('name', '')}), another series: {info['reason']}")
 
     def _public(self, repo: str, frame: pd.DataFrame, s: str, lasts, parts: list, replaced: set,
@@ -855,7 +607,7 @@ class FreshPrices:
                 self._mark_stale(s, repo, str(lasts[s]), "fetch_error", f"its proxy {proxy} not read: {exc}")
                 continue
             if bars is None:
-                self._mark_stale(s, repo, str(lasts[s]), "unknown", f"its proxy {proxy} is unknown to AlphaVantage")
+                self._mark_stale(s, repo, str(lasts[s]), "unknown", f"its proxy {proxy} is unknown to {self.label}")
                 continue
             new_rows, done = chain_proxy(frame[frame["symbol"] == s], bars, self.session, proxy_symbol=proxy,
                                          tolerance=tolerance_for("index", s, self.tolerance), checked=tracks)
@@ -895,12 +647,12 @@ class FreshPrices:
                 try:
                     bars = self._bars(kind, s)
                 except FetchError as exc:
-                    self._mark_stale(s, repo, str(lasts[s]), "fetch_error", f"AlphaVantage not read: {exc}")
+                    self._mark_stale(s, repo, str(lasts[s]), "fetch_error", f"{self.label} not read: {exc}")
                     continue
                 if bars is None:
                     self.splices[s] = Splice(s, "unknown", last_before=str(lasts[s]), last_after=str(lasts[s]),
-                                             reason="AlphaVantage does not know the symbol")
-                    self._mark_stale(s, repo, str(lasts[s]), "unknown", "unknown to AlphaVantage")
+                                             reason=f"{self.label} does not know the symbol")
+                    self._mark_stale(s, repo, str(lasts[s]), "unknown", f"unknown to {self.label}")
                     continue
                 new_rows, done = splice(rows, bars, self.session, tolerance=tolerance_for(kind, s, self.tolerance))
                 self.splices[s] = done
@@ -936,7 +688,9 @@ class FreshPrices:
         return {
             "session": self.session,
             "market_close": self._market,
-            "requests": self.client.calls,
+            "requests": self.client.calls if self.client is not None else 0,
+            "source": self.client.name if self.client is not None else None,
+            "source_label": self.label,
             "filled": len(filled),
             "last": max((s.last_after for s in filled), default=None),
             "max_spread": max((s.spread for s in filled if not s.approximate), default=None),
@@ -950,7 +704,7 @@ class FreshPrices:
             "not_covered": dict(sorted(self.not_covered.items())),
             "inactive": len(self.inactive),
             "served": {src: sorted(s for s, v in self.served.items() if v == src)
-                       for src in ("ibkr", "kraken", "alphavantage", "public")
+                       for src in ("ibkr", "kraken", *((self.client.name,) if self.client is not None else ()), "public")
                        if (src != "kraken" or self.kraken is not None)
                        and (src != "public" or "public" in self.served.values())},
             "ib_fallbacks": dict(sorted(self.ib_fallbacks.items())),
@@ -986,6 +740,6 @@ def install(fresh: FreshPrices, module=None):
     return original
 
 
-__all__ = ["CAUSES", "DEFAULT_TOLERANCE", "FX_MAJORS", "TRACKING_PROXIES", "AlphaVantage", "FetchError",
-           "FreshPrices", "Splice", "StalePrices", "chain_proxy", "install", "last_close_session", "parse_daily",
-           "splice", "tolerance_for"]
+__all__ = ["CAUSES", "DEFAULT_TOLERANCE", "FX_MAJORS", "TRACKING_PROXIES", "DailySource", "FetchError",
+           "FreshPrices", "Splice", "StalePrices", "chain_proxy", "install", "last_close_session", "splice",
+           "tolerance_for"]

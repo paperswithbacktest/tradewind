@@ -14,7 +14,7 @@ written: some strategies register exit hooks that would otherwise run.
 
 ``--fresh-prices CACHE`` completes every price load up to the last close (``fresh.py``): with
 the bars the run collected from IB in that cache (``ib_prices.py``) when ``sources`` has
-``ibkr``, then AlphaVantage's. ``--fresh-config`` (JSON: ``strict``, ``tolerance``,
+``ibkr``, then the external daily-bars source's (``sources.py``). ``--fresh-config`` (JSON: ``strict``, ``tolerance``,
 ``proxies``, ``approximate``, ``sources``, ``grace``, ``public``, from ``MetaPortfolio.fresh_config``) says
 how; this process never connects to IB. A symbol still stale is listed
 in the file (``stale``, ``stale_info``); with ``strict`` (``stale_symbol_policy: block``) it
@@ -99,7 +99,7 @@ def fresh_options(text: str | None) -> dict:
     conf = json.loads(text) if text else {}
     return {"strict": bool(conf.get("strict", True)), "tolerance": dict(conf.get("tolerance") or {}),
             "proxies": dict(conf.get("proxies") or {}), "approximate": list(conf.get("approximate") or []),
-            "sources": tuple(conf.get("sources") or ("alphavantage",)), "grace": dict(conf.get("grace") or {}),
+            "sources": tuple(conf.get("sources") or ()), "grace": dict(conf.get("grace") or {}),
             "public": bool(conf.get("public", True))}
 
 
@@ -123,7 +123,7 @@ def main(argv=None) -> None:
     p.add_argument("--papers", default=os.environ.get("PAPERS_DIR", "."))
     p.add_argument("--slug", default="")
     p.add_argument("--fresh-prices", default=None, metavar="CACHE",
-                   help="complete the price loads with AlphaVantage (cache directory)")
+                   help="complete the price loads with the fresh-price sources (cache directory)")
     p.add_argument("--session", default=None, help="the close the prices are completed to")
     p.add_argument("--fresh-config", default=None, help="JSON: strict, tolerance, proxies, approximate")
     p.add_argument("--faulthandler-after", type=float, default=None, metavar="SECONDS",

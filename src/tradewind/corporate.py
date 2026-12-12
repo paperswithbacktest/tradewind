@@ -332,8 +332,13 @@ class SymbolCorporateActions:
 PWB_REPO = "paperswithbacktest"
 PWB_SPLITS = "Stocks-Daily-Splits"
 PWB_DIVIDENDS = "Stocks-Daily-Dividends"
-PWB_LISTING_STATUS = "AlphaVantage-Stocks-Daily-ListingStatus"
+#: the listing status table (``symbol, delistingDate, ...``); another repository with the same
+#: columns: ``TRADEWIND_LISTING_STATUS_DATASET`` or ``pwb_corporate_actions(listing_dataset=)``
+PWB_LISTING_STATUS = "Stocks-Daily-ListingStatus"
+LISTING_STATUS_ENV = "TRADEWIND_LISTING_STATUS_DATASET"
 PWB_LIQUID_UNIVERSE = "Stocks-Daily-LiquidUniverse"
+#: the Hub's errors for a repository it does not serve (absent, private, gated without access)
+_HUB_MISSING = frozenset({"RepositoryNotFoundError", "GatedRepoError"})
 
 
 def _token(token):
@@ -400,10 +405,13 @@ def load_hub_table(dataset: str, *, symbols: Sequence[str] | None = None, start=
 
 def pwb_corporate_actions(symbols: Sequence[str], start=None, end=None, *, splits: bool = True,
                           dividends: bool = True, delistings: bool = True, token: str | None = None,
-                          **kwargs) -> SymbolCorporateActions:
+                          listing_dataset: str | None = None, **kwargs) -> SymbolCorporateActions:
     """``SymbolCorporateActions`` for ``symbols`` from PWB's ``Stocks-Daily-Splits``,
     ``Stocks-Daily-Dividends`` and ListingStatus, read for the ``[start, end]`` window (the
-    delistings: those dated in it). ``kwargs`` go to ``SymbolCorporateActions``."""
+    delistings: those dated in it). ``listing_dataset``: the listing status repository (default
+    ``TRADEWIND_LISTING_STATUS_DATASET``, else ``PWB_LISTING_STATUS``); one the Hub does not
+    serve raises ``LookupError`` (never a silent read without delistings). ``kwargs`` go to
+    ``SymbolCorporateActions``."""
     sp = dv = dl = None
     if splits:
         sp = load_hub_table(PWB_SPLITS, symbols=symbols, start=start, end=end, token=token,
@@ -413,8 +421,19 @@ def pwb_corporate_actions(symbols: Sequence[str], start=None, end=None, *, split
                             columns=["symbol", "date", "pay_date", "cash_amount",
                                      "split_adjusted_cash_amount", "currency"])
     if delistings:
-        dl = load_hub_table(PWB_LISTING_STATUS, symbols=symbols, date="delistingDate", start=start,
-                            end=end, token=token, columns=["symbol", "delistingDate"])
+        listing = listing_dataset or os.environ.get(LISTING_STATUS_ENV) or PWB_LISTING_STATUS
+        try:
+            dl = load_hub_table(listing, symbols=symbols, date="delistingDate", start=start,
+                                end=end, token=token, columns=["symbol", "delistingDate"])
+        except Exception as exc:
+            # a repository the Hub does not serve to this token: say how to name another one
+            # rather than read on without the delistings (a survivor-only universe, silently)
+            if not any(c.__name__ in _HUB_MISSING for c in type(exc).__mro__):
+                raise
+            raise LookupError(
+                f"the listing status table {PWB_REPO}/{listing} cannot be read ({type(exc).__name__}): name "
+                f"a repository with the columns symbol, delistingDate (listing_dataset=, or "
+                f"{LISTING_STATUS_ENV}), or pass delistings=False to read none") from exc
     return SymbolCorporateActions(
         split_table(sp) if sp is not None else None,
         dividend_table(dv) if dv is not None else None,
@@ -433,7 +452,7 @@ def pwb_liquid_universe(start, end, *, top: int = 500, symbols: Sequence[str] | 
 
 
 __all__ = [
-    "PWB_DIVIDENDS", "PWB_LIQUID_UNIVERSE", "PWB_LISTING_STATUS", "PWB_SPLITS", "SymbolCorporateActions",
+    "LISTING_STATUS_ENV", "PWB_DIVIDENDS", "PWB_LIQUID_UNIVERSE", "PWB_LISTING_STATUS", "PWB_SPLITS", "SymbolCorporateActions",
     "delisting_table", "dividend_table", "load_hub_table", "pwb_corporate_actions", "pwb_liquid_universe",
     "split_table", "symbol_change_table",
 ]

@@ -214,7 +214,7 @@ def test_stale_prices_stop_the_day_list_the_symbols_and_a_rerun_retries(tmp_path
     class Behind:
         def __init__(self):
             self.errors = errors
-            self.stale = {"momentum": {"AAA": "unknown to AlphaVantage", "BBB": "behind"}}
+            self.stale = {"momentum": {"AAA": "unknown to the source", "BBB": "behind"}}
 
         def books(self, as_of=None, last_n=2):
             raise StaleData(self.errors["momentum"])

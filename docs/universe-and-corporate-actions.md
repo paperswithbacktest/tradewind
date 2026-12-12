@@ -178,7 +178,8 @@ What the data does and does not carry, measured on 2026-11-15:
 - **`Stocks-Daily-Dividends`**: 517 935 rows, ex-date (`date`), `pay_date`, `cash_amount`,
   `split_adjusted_cash_amount`, `currency` (non-US listings included: the reader keeps USD
   by default). Rows with future ex-dates are declared distributions.
-- **ListingStatus** (`AlphaVantage-Stocks-Daily-ListingStatus`): `delistingDate` for the
+- **ListingStatus** (`Stocks-Daily-ListingStatus`; another repository with the same columns:
+  `TRADEWIND_LISTING_STATUS_DATASET` or `listing_dataset=`): `delistingDate` for the
   delisted names (YHOO 2017-06-26, AET 2018-11-28, TWTR 2022-10-28); the field lags recent
   takeovers, and only a minority of the delisted names have prices at all.
 - **No ticker-change table**: PWB's prices are filed under the **current** symbol (a

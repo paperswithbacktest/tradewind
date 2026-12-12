@@ -1,10 +1,9 @@
 """Stale symbols in the daily run, without the network (tradewind.live.daily: fresh, runner,
 session): a symbol still behind after the fresh-price top-up no longer stops the whole day.
 
-What is checked: an empty AlphaVantage answer is asked again with a backoff; a share class
-written with a dot is asked with a dash; the tolerance of the chain factor depends on the kind
+What is checked: the tolerance of the chain factor depends on the kind
 (the minor currencies get more room) and can be set by symbol; out of strict mode the stale
-symbols are listed with a cause (delisted or listed anew according to LISTING_STATUS, silent
+symbols are listed with a cause (delisted or listed anew according to the source's listing, silent
 source, sources that disagree, no source) and the strategy runs on; an index is continued with
 its proxy ETF's returns on its own level (SPX on SPY, checked), VIX on VIXY only when allowed
 (unchecked); the provider keeps the books and the list; the runner holds or closes the stale
@@ -31,16 +30,14 @@ from tradewind.live.daily import (
     SimAccount,
     Sleeve,
     StaleData,
+    sources,
 )
 from tradewind.live.daily.aggregate import plan_day
 from tradewind.live.daily.books import SleeveBook
 from tradewind.live.daily.fresh import (
-    AlphaVantage,
-    FetchError,
     FreshPrices,
     StalePrices,
     chain_proxy,
-    parse_daily,
     tolerance_for,
 )
 from tradewind.live.daily.pwb_worker import fresh_options
@@ -48,87 +45,40 @@ from tradewind.live.daily.runner import stale_share
 from tradewind.live.daily.session import EXIT_ALERT, EXIT_STALE, AlertConfig, DailySession
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from memory_source import MemorySource, bars, factory_of, rates
 from test_live_daily import UNTIL, _meta, _provider
-from test_live_fresh import DAYS, KEY, SESSION, SPY, av_equity, price_path, pwb_rows
+from test_live_fresh import DAYS, SESSION, SPY, price_path, pwb_rows
 
 QUIET = AlertConfig(max_gap=1.0, max_gap_day=1.0, max_loss=1.0)
 
-DELISTED_CSV = ("symbol,name,exchange,assetType,ipoDate,delistingDate,status\n"
-                "GONE,Gone Inc,NYSE,Stock,1990-01-02,2026-11-04,Delisted\n"
-                "NEWT,Old Newt Corp,NYSE,Stock,1995-01-03,2026-10-01,Delisted\n")
-ACTIVE_CSV = ("symbol,name,exchange,assetType,ipoDate,delistingDate,status\n"
-              "SPY,SPDR S&P 500,NYSE ARCA,ETF,1993-01-29,null,Active\n"
-              "NEWT,New Newt Corp,NYSE,Stock,2026-11-11,null,Active\n"
-              "MUTE,Mute Corp,NASDAQ,Stock,2001-05-01,null,Active\n")
+LISTING = {"GONE": {"symbol": "GONE", "name": "Gone Inc", "ipoDate": "1990-01-02", "delistingDate": "2026-11-04",
+                    "state": "delisted"},
+           "SPY": {"symbol": "SPY", "name": "SPDR S&P 500", "ipoDate": "1993-01-29", "delistingDate": "null",
+                   "state": "active"},
+           "NEWT": {"symbol": "NEWT", "name": "New Newt Corp", "ipoDate": "2026-11-11", "delistingDate": "null",
+                    "state": "active"},
+           "MUTE": {"symbol": "MUTE", "name": "Mute Corp", "ipoDate": "2001-05-01", "delistingDate": "null",
+                    "state": "active"}}
 
 
-class API:
-    """``url -> text``: answers by symbol (a list is served in turn), LISTING_STATUS as CSV."""
+class ListedSource(MemorySource):
+    """A memory source with a listing, read how many times."""
 
-    def __init__(self, answers: dict, listing: bool = True):
-        self.answers = answers
-        self.listing = listing
-        self.urls: list[str] = []
+    def __init__(self, answers, listing=LISTING):
+        super().__init__(answers, listing=listing)
+        self.listings = 0
 
-    def __call__(self, url: str) -> str:
-        self.urls.append(url)
-        q = dict(p.split("=", 1) for p in url.split("?", 1)[1].split("&"))
-        if q["function"] == "LISTING_STATUS":
-            if not self.listing:
-                return "{}"
-            return DELISTED_CSV if q.get("state") == "delisted" else ACTIVE_CSV
-        sym = q.get("symbol") or q["from_symbol"] + q["to_symbol"]
-        ans = self.answers.get(sym, {"Error Message": "Invalid API call."})
-        if isinstance(ans, list):
-            ans = ans.pop(0) if len(ans) > 1 else ans[0]
-        return json.dumps(ans)
-
-    def asked(self, function: str) -> list[str]:
-        return [u for u in self.urls if f"function={function}" in u]
+    def listing(self):
+        self.listings += 1
+        return super().listing()
 
 
-def client(tmp_path, api, **kw) -> AlphaVantage:
-    kw.setdefault("sleep", lambda s: None)
-    return AlphaVantage(str(tmp_path / "prices"), SESSION, key=KEY, get=api, log=lambda *a: None, **kw)
-
-
-def fresh(tmp_path, api, **kw) -> FreshPrices:
-    return FreshPrices(client(tmp_path, api), SESSION, log=lambda *a: None, **kw)
-
-
-def fx_answer(rates: dict[str, float]) -> dict:
-    return {"Time Series FX (Daily)": {d: {"1. open": str(r), "2. high": str(r), "3. low": str(r), "4. close": str(r)}
-                                       for d, r in rates.items()}}
+def fresh(tmp_path, src, **kw) -> FreshPrices:
+    return FreshPrices(src, SESSION, log=lambda *a: None, **kw)
 
 
 def lasts(frame: pd.DataFrame) -> dict[str, str]:
     return frame.groupby("symbol")["date"].max().astype(str).to_dict()
-
-
-# -- the client ----------------------------------------------------------------------------------------
-def test_an_empty_answer_is_asked_again_with_a_backoff(tmp_path):
-    api = API({"TLT": [{}, {}, av_equity(SPY)]})
-    slept: list[float] = []
-    c = client(tmp_path, api, sleep=slept.append)
-    assert c.daily("equity", "TLT")["date"].iloc[-1] == SESSION
-    assert [s for s in slept if s >= 5] == [5.0, 10.0] and len(api.urls) == 3
-
-    never = API({"TLT": [{}]})
-    c2 = AlphaVantage(str(tmp_path / "other"), SESSION, key=KEY, get=never, sleep=lambda s: None)
-    with pytest.raises(FetchError, match="empty answer for TLT"):
-        c2.daily("equity", "TLT")
-    assert len(never.urls) == 4                                 # 1 + 3 retries
-    assert not os.path.exists(tmp_path / "other" / SESSION / "TIME_SERIES_DAILY_ADJUSTED" / "TLT.json")
-
-
-def test_a_dotted_share_class_is_asked_with_a_dash(tmp_path):
-    api = API({"PBR-A": av_equity(SPY)})
-    c = client(tmp_path, api)
-    assert c.daily("equity", "PBR.A")["date"].iloc[-1] == SESSION
-    assert "symbol=PBR-A" in api.urls[0] and len(api.urls) == 1
-    assert os.path.exists(tmp_path / "prices" / SESSION / "TIME_SERIES_DAILY_ADJUSTED" / "PBR.A.json")
-    api2 = API({"BF.B": av_equity(SPY)})                        # the dot, when the dash is unknown
-    assert client(tmp_path / "x", api2).daily("equity", "BF.B") is not None and len(api2.urls) == 2
 
 
 # -- the tolerance -------------------------------------------------------------------------------------
@@ -149,8 +99,8 @@ def drifting(rates: dict[str, float], until: str, by: float) -> dict[str, float]
 
 def test_a_minor_currency_gets_more_room_than_a_major_one(tmp_path):
     krw, eur = price_path(DAYS, 0.00072, 21), price_path(DAYS, 1.1, 22)
-    api = API({"SPY": av_equity(SPY), "KRWUSD": fx_answer(drifting(krw, "2026-10-29", 0.01)),
-               "EURUSD": fx_answer(drifting(eur, "2026-10-29", 0.01))})
+    api = MemorySource({"SPY": bars(SPY), "KRWUSD": rates(drifting(krw, "2026-10-29", 0.01)),
+                        "EURUSD": rates(drifting(eur, "2026-10-29", 0.01))})
     f = fresh(tmp_path, api, strict=False)
     frame = pd.concat([pwb_rows("KRWUSD", krw, "2026-10-30"), pwb_rows("EURUSD", eur, "2026-10-30")])
     out = f.extend("Forex-Daily-Price", frame)
@@ -163,11 +113,11 @@ def test_a_minor_currency_gets_more_room_than_a_major_one(tmp_path):
 # -- stale symbols out of strict mode -----------------------------------------------------------------
 def test_stale_symbols_are_listed_with_their_cause_and_the_strategy_runs_on(tmp_path):
     a = price_path(DAYS, 30.0, 6)
-    gone = {d: c for d, c in a.items() if d <= "2026-11-04"}           # AlphaVantage stops too
+    gone = {d: c for d, c in a.items() if d <= "2026-11-04"}           # the source stops too
     mute = {d: c for d, c in a.items() if d <= "2026-11-06"}
     newt = {d: c for d, c in a.items() if d >= "2026-11-11"}           # the ticker reused
-    api = API({"SPY": av_equity(SPY), "AAA": av_equity(a), "GONE": av_equity(gone), "MUTE": av_equity(mute),
-               "NEWT": av_equity(newt)})                                 # ZZZ: unknown
+    api = ListedSource({"SPY": bars(SPY), "AAA": bars(a), "GONE": bars(gone), "MUTE": bars(mute),
+                        "NEWT": bars(newt)})                        # ZZZ: unknown
     f = fresh(tmp_path, api, strict=False)
     frame = pd.concat([pwb_rows(s, a, "2026-10-30") for s in ("AAA", "GONE", "MUTE", "NEWT", "ZZZ")])
     out = f.extend("Stocks-Daily-Price", frame)
@@ -177,16 +127,17 @@ def test_stale_symbols_are_listed_with_their_cause_and_the_strategy_runs_on(tmp_
     assert causes == {"GONE": "delisted", "MUTE": "silent", "NEWT": "relisted", "ZZZ": "unknown"}
     assert "delisted on 2026-11-04" in f.stale["GONE"] and "listed anew on 2026-11-11" in f.stale["NEWT"]
     assert f.stale_info["GONE"]["last"] == "2026-11-04"
-    assert len(api.asked("LISTING_STATUS")) == 2                         # read once for the session
+    assert "(the memory source listing)" in f.stale["GONE"]
+    assert api.listings == 1                                            # read once for the session
     f.extend("Stocks-Daily-Price", frame)
-    assert len(api.asked("LISTING_STATUS")) == 2
+    assert api.listings == 1
     s = f.summary()
     assert s["stale_info"]["NEWT"]["cause"] == "relisted" and s["filled"] >= 1
 
 
 def test_strict_mode_still_stops_the_strategy(tmp_path):
     a = price_path(DAYS, 30.0, 6)
-    f = fresh(tmp_path, API({"SPY": av_equity(SPY), "AAA": av_equity(a)}), strict=True)
+    f = fresh(tmp_path, MemorySource({"SPY": bars(SPY), "AAA": bars(a)}), strict=True)
     with pytest.raises(StalePrices, match="ZZZ"):
         f.extend("Stocks-Daily-Price", pd.concat([pwb_rows("AAA", a, "2026-10-30"), pwb_rows("ZZZ", a, "2026-10-30")]))
 
@@ -194,7 +145,8 @@ def test_strict_mode_still_stops_the_strategy(tmp_path):
 def test_listing_status_that_cannot_be_read_leaves_the_cause_as_it_was(tmp_path):
     a = price_path(DAYS, 30.0, 6)
     gone = {d: c for d, c in a.items() if d <= "2026-11-04"}
-    f = fresh(tmp_path, API({"SPY": av_equity(SPY), "GONE": av_equity(gone)}, listing=False), strict=False)
+    f = fresh(tmp_path, ListedSource({"SPY": bars(SPY), "GONE": bars(gone)}, listing=OSError("down")),
+              strict=False)
     f.extend("Stocks-Daily-Price", pwb_rows("GONE", a, "2026-10-30"))
     assert f.stale_info["GONE"]["cause"] == "silent"
 
@@ -202,7 +154,7 @@ def test_listing_status_that_cannot_be_read_leaves_the_cause_as_it_was(tmp_path)
 # -- indices through a proxy ETF ----------------------------------------------------------------------
 def test_spx_is_continued_with_spys_returns_on_its_own_level(tmp_path):
     spx = {d: c * 11.0 for d, c in SPY.items()}                         # the index moves like SPY
-    api = API({"SPY": av_equity(SPY)})
+    api = MemorySource({"SPY": bars(SPY)})
     f = fresh(tmp_path, api, strict=False, proxies={"SPX": "SPY"})
     rows = pwb_rows("SPX", spx, "2026-10-21", kind="")
     out = f.extend("Indices-Daily-Price", rows)
@@ -219,7 +171,7 @@ def test_spx_is_continued_with_spys_returns_on_its_own_level(tmp_path):
 
 def test_an_index_that_moves_away_from_its_tracking_etf_is_refused(tmp_path):
     spx = {d: c * 11.0 * (1.03 if d < "2026-10-15" else 1.0) for d, c in SPY.items()}
-    f = fresh(tmp_path, API({"SPY": av_equity(SPY)}), strict=False, proxies={"SPX": "SPY"})
+    f = fresh(tmp_path, MemorySource({"SPY": bars(SPY)}), strict=False, proxies={"SPX": "SPY"})
     f.extend("Indices-Daily-Price", pwb_rows("SPX", spx, "2026-10-21", kind=""))
     assert f.stale_info["SPX"]["cause"] == "diverged" and "SPX and SPY disagree" in f.stale["SPX"]
 
@@ -227,12 +179,12 @@ def test_an_index_that_moves_away_from_its_tracking_etf_is_refused(tmp_path):
 def test_vix_on_vixy_is_chained_only_when_the_approximation_is_allowed(tmp_path):
     vix = price_path(DAYS, 18.0, 30)
     vixy = price_path(DAYS, 40.0, 31)                                   # its own path: not the VIX
-    api = API({"SPY": av_equity(SPY), "VIXY": av_equity(vixy)})
+    api = MemorySource({"SPY": bars(SPY), "VIXY": bars(vixy)})
     rows = pwb_rows("VIX", vix, "2026-10-21", kind="")
     f = fresh(tmp_path, api, strict=False, proxies={"VIX": "VIXY"})
     out = f.extend("Indices-Daily-Price", rows)
     assert lasts(out)["VIX"] == "2026-10-21" and f.stale_info["VIX"]["cause"] == "no_source"
-    assert "fresh_index_proxy_approximate" in f.stale["VIX"] and "VIXY" not in "".join(api.urls)
+    assert "fresh_index_proxy_approximate" in f.stale["VIX"] and "VIXY" not in api.asked
     g = fresh(tmp_path, api, strict=False, proxies={"VIX": "VIXY"}, approximate={"VIX"})
     s = g.extend("Indices-Daily-Price", rows).set_index("date")["close"]
     assert not g.stale and g.splices["VIX"].approximate
@@ -247,7 +199,7 @@ def test_vix_on_vixy_is_chained_only_when_the_approximation_is_allowed(tmp_path)
 def test_chain_proxy_with_an_adjusted_close_column():
     spx = {d: c * 11.0 for d, c in SPY.items()}
     rows = pwb_rows("SPX", spx, "2026-10-21", kind="").assign(adj_close=lambda f: f["close"])
-    out, done = chain_proxy(rows, parse_daily("equity", av_equity(SPY)), SESSION, proxy_symbol="SPY")
+    out, done = chain_proxy(rows, bars(SPY), SESSION, proxy_symbol="SPY")
     assert done.status == "filled" and out["adj_close"].iloc[-1] == pytest.approx(out["close"].iloc[-1])
 
 
@@ -256,7 +208,7 @@ def test_the_meta_portfolio_options():
     m = MetaPortfolio([Sleeve("a", 1.0)], substitutes={"VIX": "VIXY"})
     assert m.stale_symbol_policy == "hold" and m.stale_symbol_max_weight == 0.2
     assert m.fresh_config() == {"strict": False, "tolerance": {}, "proxies": {"SPX": "SPY", "VIX": "VIXY"},
-                                "approximate": [], "sources": ["alphavantage"], "grace": {}, "public": True}
+                                "approximate": [], "sources": [], "grace": {}, "public": True}
     m2 = MetaPortfolio([Sleeve("a", 1.0)], stale_symbol_policy="BLOCK", fresh_price_tolerance=0.01,
                        fresh_index_proxies={}, fresh_index_proxy_approximate=["VIX"], fresh_public_series=False)
     conf = m2.fresh_config()
@@ -267,14 +219,14 @@ def test_the_meta_portfolio_options():
         with pytest.raises(ValueError):
             MetaPortfolio([Sleeve("a", 1.0)], **bad)
     assert fresh_options(json.dumps(conf)) == {"strict": True, "tolerance": conf["tolerance"], "proxies": {},
-                                               "approximate": ["VIX"], "sources": ("alphavantage",), "grace": {},
+                                               "approximate": ["VIX"], "sources": (), "grace": {},
                                                "public": False}
     assert fresh_options(None)["strict"] is True and fresh_options(None)["public"] is True
 
 
 def test_the_provider_keeps_books_that_come_with_stale_symbols(tmp_path, monkeypatch):
-    monkeypatch.setenv("ALPHAVANTAGE_API_KEY", KEY)
-    meta = MetaPortfolio([Sleeve("s1", 1.0, path=str(tmp_path / "strategy.py"))], fresh_prices="alphavantage")
+    monkeypatch.setitem(sources._registered, "memory", factory_of(MemorySource()))   # forgotten after the test
+    meta = MetaPortfolio([Sleeve("s1", 1.0, path=str(tmp_path / "strategy.py"))], fresh_prices="memory")
     (tmp_path / "strategy.py").write_text("")
     book = SleeveBook("2026-11-18", 100.0, positions={"AAA": 1.0}, target={"AAA": 1.0}, close={"AAA": 10.0})
     seen: dict = {}
@@ -449,7 +401,7 @@ def test_the_session_proposes_with_a_stale_symbol_alert(tmp_path):
     book = replay.books(d, 1)["momentum"][d]
     sym = min(book.target)
     info = {"momentum": {sym: {"dataset": "Stocks-Daily-Price", "last": "2026-10-30", "cause": "delisted",
-                               "reason": "delisted on 2026-10-30 (AlphaVantage LISTING_STATUS)"}}}
+                               "reason": "delisted on 2026-10-30 (the source's listing)"}}}
     out = session(tmp_path, WithStale(replay, {"momentum": {sym: "stale"}}, info), _meta(stale_symbol_max_weight=0.9), d)
     assert out.code == EXIT_ALERT and out.status == "alert"
     alerts = {a["code"]: a["message"] for a in out.report["alerts"]}

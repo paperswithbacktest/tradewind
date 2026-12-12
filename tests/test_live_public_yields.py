@@ -32,7 +32,7 @@ import pandas as pd
 import pytest
 
 from tradewind.live.daily import public_prices as pp
-from tradewind.live.daily.fresh import AlphaVantage, FreshPrices
+from tradewind.live.daily.fresh import FreshPrices
 from tradewind.live.daily.public_prices import (
     NO_PUBLIC_DAILY,
     PUBLIC_FALLBACKS,
@@ -45,7 +45,8 @@ from tradewind.live.daily.public_prices import (
 )
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_live_fresh import KEY, av_equity, price_path, sessions
+from memory_source import MemorySource, bars
+from test_live_fresh import price_path, sessions
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "public")
 BONDS, INDICES = "Bonds-Daily-Price", "Indices-Daily-Price"
@@ -231,17 +232,13 @@ def test_an_unreadable_answer_fails_at_once_and_a_network_failure_is_retried(tmp
 
 
 # -- through FreshPrices -------------------------------------------------------------------------------
-def spy() -> dict:
-    return av_equity(price_path(sessions("2026-06-01", SESSION), 600.0, 5))
+def spy() -> pd.DataFrame:
+    return bars(price_path(sessions("2026-06-01", SESSION), 600.0, 5))
 
 
 def fresh_with(tmp_path, get, ib=None) -> tuple[FreshPrices, list[str]]:
-    import json
-
     logs: list[str] = []
-    av = AlphaVantage(str(tmp_path / "prices"), SESSION, key=KEY, sleep=lambda s: None, log=lambda *a: None,
-                      get=lambda url: json.dumps(spy() if "symbol=SPY" in url else {"Error Message": "Invalid"}))
-    return FreshPrices(av, SESSION, log=logs.append, strict=False, ib=ib,
+    return FreshPrices(MemorySource({"SPY": spy()}), SESSION, log=logs.append, strict=False, ib=ib,
                        fred=public_client(tmp_path, get)), logs
 
 
