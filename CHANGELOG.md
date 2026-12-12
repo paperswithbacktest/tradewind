@@ -3,6 +3,37 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## 0.2.0
+
+Live trading opens to other brokers. Backtests are unchanged; Interactive Brokers and Kraken are
+unchanged.
+
+### Added
+
+- `tradewind.live.rest`: what the REST broker adapters share, on the standard library only. A
+  client with an injectable transport (so tests answer from fixtures), a rate limiter and
+  retries (a 429 is waited out honouring `Retry-After`; a read is retried on a 5xx or a network
+  error; an order is never retried), pluggable authentication (`HeaderAuth` for a key and a
+  secret, `HmacAuth` for a computed signature, `OAuth2Auth` for a refreshable bearer token),
+  `SecretSet` (redacted, scrubbed from every error and log line, never pickled), `ModeGuard`
+  (paper or sandbox by default; a production endpoint needs `live=True` **and**
+  `TRADEWIND_<BROKER>_LIVE=1`) and `RestBrokerAdapter`, the base of an adapter (queue,
+  acknowledgements, executions deduplicated, cancellations, snapshot, risk limits, state file).
+- `tests/broker_contract.py`: the contract every broker adapter must pass, run on an in-memory
+  venue with no network and no key (paper by default, two keys for production, signed
+  executions reported once, a refusal is a message, an order is never sent twice, no secret
+  anywhere).
+- `tradewind.live.alpaca.AlpacaAdapter` and `--broker alpaca` in the daily run: US stocks, ETFs
+  and crypto on an Alpaca **paper** account; REST polling, and the `trade_updates` WebSocket
+  with `pip install tradewind[alpaca]` (`stream=True`). **Experimental**: written from Alpaca's
+  documentation, tested on hand-written answers, never run against the real broker. The daily
+  run is paper only (no live option on the command line); the adapter accepts the production
+  URL only with `live=True` and `TRADEWIND_ALPACA_LIVE=1`.
+- `docs/brokers.md`: the plan for the other brokers (Tradier, Public, Webull, Charles Schwab,
+  TradeStation, Tastytrade, Binance, Bybit, Coinbase, Bitfinex, dYdX, then FIX: a generic
+  adapter and, on request, Bloomberg EMSX, Trading Technologies, Wolverine, Clear Street, SS&C
+  Eze): API, authentication, asset classes, paper environment, effort, risk, order of work.
+
 ## 0.1.1
 
 ### Fixed

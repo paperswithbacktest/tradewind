@@ -475,13 +475,13 @@ class DailyRunner:
         kind = getattr(self.account, "kind", "")
         forced = self.meta.account_currency
         if forced and forced != cur:
-            label = {"ibkr": "IBKR", "kraken": "Kraken"}.get(kind, "simulated")
+            label = {"ibkr": "IBKR", "kraken": "Kraken", "alpaca": "Alpaca"}.get(kind, "simulated")
             raise AccountCurrencyError(
                 f"the meta-portfolio says the account is in {forced} (account_currency), the "
                 f"{label} account is in {cur}: nothing is sized")
         if forced:
             origin = "forced"
-        elif kind in ("ibkr", "kraken"):
+        elif kind in ("ibkr", "kraken", "alpaca"):
             origin = "detected"
         elif getattr(self.account, "explicit_currency", False):
             origin = "simulated account"

@@ -1,0 +1,11 @@
+{
+  "_source": "hand-written from docs.alpaca.markets, Get all open positions (GET /v2/positions): fields symbol, qty, qty_available, avg_entry_price, market_value, side, asset_class, current_price",
+  "result": [
+    {"symbol": "AAPL", "qty": "5", "qty_available": "5", "avg_entry_price": "100.0", "market_value": "600.0",
+     "side": "long", "asset_class": "us_equity", "current_price": "120.0"},
+    {"symbol": "TSLA", "qty": "-3", "qty_available": "-3", "avg_entry_price": "200.0", "market_value": "-630.0",
+     "side": "short", "asset_class": "us_equity", "current_price": "210.0"},
+    {"symbol": "BTCUSD", "qty": "0.5", "qty_available": "0.5", "avg_entry_price": "60000", "market_value": "31000",
+     "side": "long", "asset_class": "crypto", "current_price": "62000"}
+  ]
+}

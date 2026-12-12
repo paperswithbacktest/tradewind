@@ -28,6 +28,10 @@ interface may change.
 
 ::: tradewind.live.kraken
 
+::: tradewind.live.rest
+
+::: tradewind.live.alpaca
+
 ::: tradewind.live.fake
 
 ## The daily run of a meta-portfolio
