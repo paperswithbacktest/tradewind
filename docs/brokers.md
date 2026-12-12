@@ -24,7 +24,11 @@
    `repr`, scrubbed from every error and log line, and cannot be pickled.
 4. **An order is never sent twice.** A network error or a 5xx on an order is not retried: the
    adapter looks the order up by its client id and reports what it finds (`Ack`) or a
-   `Rejected` that says to check the account.
+   `Rejected` marked `UNCONFIRMED` (the order may still be there: check the account, do not
+   resend). An unreadable answer, a redirect and a time-out count as ambiguous; only a 4xx
+   answer is a refusal. Redirects are never followed (they would carry the keys elsewhere). A
+   broker with **no client order id** cannot be looked up reliably: its adapter must say so
+   and stay preview-only until it has another way.
 5. **Clean room.** Each adapter is written from the broker's documentation pages (listed in
    `CLEANROOM.md`), not from another platform's code or an SDK.
 6. **Tests have no network and no key**; a contract suite (below) is the entry ticket.
@@ -136,7 +140,9 @@ no option to reach the production endpoint from the command line. In Python,
 Effort is in person-days for one developer who knows the toolkit, **including** the harness,
 the fixtures, the contract tests, the daily account, the docs and the clean-room row; it does
 not include validation on a real account, which only a user can do. Sources are the vendor's
-public pages read in December 2026; "not found" means the pages read did not say, and it is a
+public pages read in December 2026 (the pages of the brokers not yet built are not listed in
+`CLEANROOM.md`, and no figure below was re-checked by a second reader: confirm each one, and
+the URLs, before starting that broker); "not found" means the pages read did not say, and it is a
 point to settle before the work starts, not a statement about the broker.
 
 | Broker | API | Authentication | Assets | Public paper / sandbox | Effort | Risk | Order |

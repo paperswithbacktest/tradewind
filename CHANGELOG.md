@@ -34,6 +34,22 @@ unchanged.
   adapter and, on request, Bloomberg EMSX, Trading Technologies, Wolverine, Clear Street, SS&C
   Eze): API, authentication, asset classes, paper environment, effort, risk, order of work.
 
+### Order safety (adversarial review of the 0.2.0 draft)
+
+- The default transport no longer follows redirects (the key and secret headers would have
+  followed them, to any host, production included); a stream that breaks mid-answer is a network
+  error, not an exception; secrets are scrubbed before an error text is cut.
+- An order whose answer cannot be used (a 2xx that is not JSON or not an object, a 3xx, a 408, a
+  broken stream) is **ambiguous** like a 5xx: looked up by `client_order_id`, never resent, and
+  reported as `UNCONFIRMED` when not found. The guard is checked again before every order.
+- Recovery accepts the order found only if it is the same order (symbol, side, quantity): an id
+  used before is not taken for the new one. Executions listed for a working order are kept only
+  if they belong to it. A filled, cancelled or expired order stays working until the executions
+  it reports have been seen. Our working orders are recognised after a lost state file
+  (`twa-`, `tw-` ids, `own_prefixes`).
+- Daily run: an empty `--alpaca-allowed` refuses every order (it was "no list"); a non-finite or
+  negative `--alpaca-max-order` and a non-finite quantity are refused.
+
 ## 0.1.1
 
 ### Fixed

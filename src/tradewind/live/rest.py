@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import http.client
 import json
 import logging
 import math
@@ -129,13 +130,27 @@ class HttpResponse(NamedTuple):
     headers: Mapping[str, str] = {}
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed: ``urllib`` would send the key and secret headers to
+    wherever ``Location`` points (another host, the production endpoint, plain HTTP)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def urllib_transport(method: str, url: str, headers: Mapping[str, str], body: bytes | None,
                      timeout: float) -> HttpResponse:
-    """The default transport: one HTTPS request. Never used by the tests."""
+    """The default transport: one HTTPS request, redirects not followed (a 3xx comes back as
+    the answer, and the client reports it). Never used by the tests."""
     req = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return HttpResponse(resp.status, resp.read().decode("utf-8"), dict(resp.headers.items()))
+        # the opener, not a bare urlopen: only it can refuse redirects. (Tests replace
+        # ``urllib.request.urlopen`` and would not see this; they never reach the default transport.)
+        with _OPENER.open(req, timeout=timeout) as resp:
+            return HttpResponse(resp.status, resp.read().decode("utf-8", "replace"), dict(resp.headers.items()))
     except urllib.error.HTTPError as exc:
         return HttpResponse(exc.code, exc.read().decode("utf-8", "replace"), dict(exc.headers.items()))
 
@@ -169,7 +184,7 @@ class PreparedRequest:
     path: str                                   # without the query
     query: str = ""                             # encoded
     body: bytes | None = None
-    headers: dict = field(default_factory=dict)
+    headers: dict = field(default_factory=dict, repr=False)       # the keys: never in a repr
 
 
 class Authenticator(Protocol):
@@ -241,7 +256,7 @@ class OAuth2Auth:
                                                           "Accept": "application/json"}, body)
         if resp.status >= 400:
             raise RestError(f"token refresh refused (HTTP {resp.status})", resp.status,
-                            client.scrub(resp.text[:200]))
+                            client.scrub(resp.text)[:200])
         try:
             data = json.loads(resp.text)
             token = str(data["access_token"])
@@ -299,7 +314,7 @@ class RestClient:
         self.calls[method] += 1
         try:
             resp = _as_response(self.transport(method, url, dict(headers), body, self.timeout))
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as exc:
             raise RestError(self.scrub(f"network: {type(exc).__name__}: {exc}"), 0) from None
         log.debug("%s %s -> %s", method, self.scrub(urllib.parse.urlsplit(url).path), resp.status)
         return resp
@@ -356,7 +371,7 @@ class RestClient:
                 if resp.status < 400:
                     return self._json(resp)
                 retry = resp.status == 429 or (idem and resp.status >= 500)
-                error = RestError(self._message(resp), resp.status, self.scrub(resp.text[:500]),
+                error = RestError(self._message(resp), resp.status, self.scrub(resp.text)[:500],
                                   self._code(resp))
             else:
                 retry = idem
@@ -381,7 +396,7 @@ class RestClient:
         try:
             return json.loads(resp.text)
         except ValueError:
-            raise RestError(f"HTTP {resp.status}: not JSON: {self.scrub(resp.text[:200])}", resp.status) from None
+            raise RestError(f"HTTP {resp.status}: not JSON: {self.scrub(resp.text)[:200]}", resp.status) from None
 
     def _code(self, resp: HttpResponse) -> int:
         try:
@@ -395,8 +410,8 @@ class RestClient:
             data = json.loads(resp.text)
             detail = str(data.get("message") or data.get("error") or "") if isinstance(data, dict) else ""
         except ValueError:
-            detail = resp.text[:200]
-        return self.scrub(f"HTTP {resp.status}" + (f": {detail}" if detail else ""))
+            detail = resp.text
+        return self.scrub(f"HTTP {resp.status}" + (f": {detail}" if detail else ""))[:300]
 
 
 def _form(value) -> str:
@@ -489,6 +504,14 @@ def client_token(client_id: str, prefix: str = "tw", length: int = 24) -> str:
     return prefix + hashlib.sha256(client_id.encode()).hexdigest()[:length]
 
 
+def _is_definite_refusal(exc: RestError) -> bool:
+    """Whether the broker certainly did not take the order: an answer in the 4xx range. A
+    network failure (0), a 5xx, a 2xx or 3xx that could not be used and a 408 (time-out) are
+    **ambiguous**: the order may be held. (A 429 that outlasted the retries is a refusal: the
+    broker took nothing.)"""
+    return 400 <= exc.status < 500 and exc.status != 408
+
+
 class RestBrokerAdapter:
     """A ``BrokerAdapter`` on a REST broker. Subclass, set the class attributes and write the
     hooks; everything the engine sees is here.
@@ -507,7 +530,7 @@ class RestBrokerAdapter:
     * ``cancel_order(working)``; ``fetch_orders(working) -> list[VenueOrder]``;
       ``fetch_fills(working) -> list[VenueFill]`` (the executions of the working orders);
     * ``fetch_account() -> (cash, equity)``; ``fetch_positions() -> [(symbol, qty, avg cost)]``;
-      ``fetch_open_orders() -> list[VenueOrder]``; ``fetch_fills_since(ns) -> list[VenueFill]``.
+      ``fetch_open_orders() -> list[VenueOrder]`` (ours only: ``client_id`` known); ``fetch_fills_since(ns) -> list[VenueFill]``.
     * ``receive() -> list`` -- optional: ``VenueOrder`` / ``VenueFill`` / ``Connection`` the
       adapter's own stream thread queued; read on the engine's thread by ``drain``.
     """
@@ -536,6 +559,8 @@ class RestBrokerAdapter:
         self._client: dict[str, str] = {}              # broker-side id -> client_id
         self._reported: set[str] = set()
         self._seen: set[str] = set()                   # exec ids already queued
+        self._filled: dict[str, float] = {}            # client_id -> |quantity| of the executions queued
+        self._deferred: dict[str, int] = {}            # client_id -> polls a final status waited for its fills
         self._last_poll = -math.inf
         self._load_state()
 
@@ -547,7 +572,10 @@ class RestBrokerAdapter:
 
     @property
     def mode(self) -> str:
-        return "LIVE" if self.armed else "paper"
+        """``LIVE`` only when armed **and** the client points at a production URL."""
+        if self.armed and not (self.rest is not None and self.rest.base_url in self.guard.paper_urls):
+            return "LIVE"
+        return "paper"
 
     def now(self) -> int:
         return int(self._clock_ns())
@@ -671,18 +699,34 @@ class RestBrokerAdapter:
             out["reason"] = reason
             return out
         try:
+            if self.rest is not None:                 # the guard again, at the last moment
+                self.guard.check(self.rest.base_url, self.live_requested, self.environ)
+        except AdapterError as exc:
+            out["reason"] = str(exc)
+            return out
+        try:
             venue = self.send(request, payload)
         except RestError as exc:
-            if exc.status == 0 or exc.status >= 500:      # ambiguous: the broker may hold it
+            if not _is_definite_refusal(exc):             # ambiguous: the broker may hold it
                 found = self._recover(request)
                 if found is None:
-                    out.update(status="rejected", reason=f"send failed and the order was not found at "
-                                                         f"{self.broker}: {exc}; check the account")
+                    out.update(status="rejected", reason=f"UNCONFIRMED: sending failed ({exc}) and the order was "
+                                                         f"not found at {self.broker}; it may still be there: "
+                                                         "check the account, do not resend")
                     return out
                 venue = found
             else:
                 out.update(status="rejected", reason=str(exc))
                 return out
+        except Exception as exc:                          # noqa: BLE001 - an answer that cannot be read is ambiguous
+            found = self._recover(request)
+            if found is None:
+                out.update(status="rejected", reason=f"UNCONFIRMED: the answer could not be read "
+                                                     f"({type(exc).__name__}) and the order was not found at "
+                                                     f"{self.broker}; it may still be there: check the account, "
+                                                     "do not resend")
+                return out
+            venue = found
         if venue.status == REJECTED:
             out.update(status="rejected", reason=venue.reason or "rejected by the broker")
             return out
@@ -694,7 +738,7 @@ class RestBrokerAdapter:
     def _recover(self, request: OrderRequest) -> VenueOrder | None:
         try:
             return self.recover(request)
-        except RestError:
+        except Exception:                                  # noqa: BLE001 - recovery is best effort
             return None
 
     def place(self, request: OrderRequest) -> None:
@@ -720,14 +764,30 @@ class RestBrokerAdapter:
         if f.exec_id in self._seen:
             return
         self._seen.add(f.exec_id)
+        self._filled[f.client_id] = self._filled.get(f.client_id, 0.0) + abs(f.quantity)
         self._queue.append(Execution(f.client_id, f.exec_id, f.symbol, f.quantity, f.price, f.commission,
                                      f.time or self.now()))
+
+    #: polls a final status waits for the executions it counts (then it is reported with a Notice)
+    MAX_DEFER = 5
 
     def _ingest_order(self, o: VenueOrder) -> None:
         w = self._working.get(o.client_id)
         if w is None or o.status in (WORKING, PARTIAL):
             return
         t = self.now()
+        # an order cannot be closed while executions it reports are still missing: the
+        # fills are read before the order, and a fill may land in between (or the stream's
+        # order message may come first). Stay working: the next poll reads the fills again.
+        missing = o.filled - self._filled.get(o.client_id, 0.0)
+        if o.status in (FILLED, CANCELED, EXPIRED) and missing > 1e-9:
+            n = self._deferred.get(o.client_id, 0) + 1
+            if n <= self.MAX_DEFER:
+                self._deferred[o.client_id] = n
+                return
+            self._queue.append(Notice(f"{o.client_id}: the broker reports {o.filled:g} filled, {missing:g} of it "
+                                      "without an execution; closed anyway, reconcile with the account", 0,
+                                      o.client_id, t))
         if o.status == REJECTED:
             del self._working[o.client_id]
             self._final(Rejected(o.client_id, o.reason or "rejected by the broker", 0, t))
@@ -778,8 +838,6 @@ class RestBrokerAdapter:
             positions = self.fetch_positions()
             open_orders = []
             for o in self.fetch_open_orders():
-                if o.client_id not in self._client.values():
-                    continue                                   # not ours
                 if o.client_id not in self._working:           # after a restart: follow it again
                     self._working[o.client_id] = _Working(o.client_id, o.broker_id, o.symbol, o.quantity)
                 open_orders.append(BrokerOrder(o.client_id, o.symbol, o.quantity, o.filled))
@@ -789,7 +847,10 @@ class RestBrokerAdapter:
                 executions = tuple(Execution(f.client_id, f.exec_id, f.symbol, f.quantity, f.price, f.commission,
                                              f.time) for f in sorted(self.fetch_fills_since(self.since),
                                                                      key=lambda f: f.time))
-                self._seen.update(e.exec_id for e in executions)
+                for e in executions:
+                    if e.exec_id not in self._seen:
+                        self._seen.add(e.exec_id)
+                        self._filled[e.client_id] = self._filled.get(e.client_id, 0.0) + abs(e.quantity)
         except RestError as exc:
             self._queue.append(Connection(False, str(exc), 0, t))
             return AccountSnapshot(None, None, self.currency, time=t)

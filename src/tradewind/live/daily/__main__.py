@@ -160,7 +160,10 @@ def make_account(args, directory: str, send: bool):
         def split(v):
             return [x.strip() for x in v.split(",") if x.strip()] if v else None
 
-        return AlpacaAccount(send=send, allowed=split(args.alpaca_allowed), max_order_notional=args.alpaca_max_order,
+        # an allow-list that was given but is empty (an unset shell variable) refuses everything:
+        # it never turns into "no list"
+        allowed = None if args.alpaca_allowed is None else (split(args.alpaca_allowed) or [])
+        return AlpacaAccount(send=send, allowed=allowed, max_order_notional=args.alpaca_max_order,
                              crypto=split(args.alpaca_crypto),
                              state_path=os.path.join(directory, "alpaca_state.json"))
     if args.broker == "ibkr":

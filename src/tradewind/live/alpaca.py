@@ -64,6 +64,7 @@ GUARD = ModeGuard("alpaca", (PAPER_URL,), (LIVE_URL,))
 #: in the pages read, so it is a default, not a promise: ``rate_limit`` overrides it
 DEFAULT_RATE = (200, 60.0)
 CLIENT_ID_MAX = 128
+_HASHED = re.compile(r"tw[0-9a-f]{24}")
 
 #: Alpaca order status -> the reduced status (docs: "Orders at Alpaca", Create an Order)
 STATUS = {
@@ -121,10 +122,6 @@ def _num(x, default: float = 0.0) -> float:
         return float(x)
     except (TypeError, ValueError):
         return default
-
-
-def _constant(value: str) -> Callable[[str], str | None]:
-    return lambda _order_id: value
 
 
 def exec_id(order_id: str, cum_qty: float) -> str:
@@ -295,8 +292,10 @@ class AlpacaAdapter(RestBrokerAdapter):
     order_types = ("MKT", "LMT", "STP", "STP LMT", "MOC")
 
     def __init__(self, rest: RestClient | None = None, *, live: bool = False, limits: RiskLimits | None = None,
-                 stream: bool = False, stream_factory: Callable | None = None, symbols=(), **kw):
+                 stream: bool = False, stream_factory: Callable | None = None, symbols=(),
+                 own_prefixes: Sequence[str] = ("twa-", "tw-"), **kw):
         super().__init__(rest, guard=GUARD, live=live, limits=limits, **kw)
+        self.own_prefixes = tuple(own_prefixes)
         self.use_stream = bool(stream)
         self._stream_factory = stream_factory
         self.stream: TradeUpdateStream | None = None
@@ -333,7 +332,17 @@ class AlpacaAdapter(RestBrokerAdapter):
         return self._names.get(norm(symbol), symbol)
 
     def client_of(self, token: str) -> str | None:
-        return self._client.get(token)
+        """Our client id of a ``client_order_id``: from the state file, else (the file lost
+        or older than the order) by the shape of the ids this package sends: the daily run's
+        ``twa-<date>-<n>``, the live engine's ``<session>-<n>`` (``own_prefixes``) and the
+        hashed ``tw<hex>`` of a long id. Without it a restart would not see its own working
+        orders, and size new ones on top of them."""
+        known = self._client.get(token)
+        if known is not None:
+            return known
+        if token.startswith(self.own_prefixes) or _HASHED.fullmatch(token):
+            return token
+        return None
 
     def token_of(self, client_id: str) -> str:
         """The ``client_order_id`` sent: the engine's id when it fits (128 characters, ASCII),
@@ -358,6 +367,8 @@ class AlpacaAdapter(RestBrokerAdapter):
         self.remember(payload["client_order_id"], request.client_id)
         self._positions = {}                                   # stale once an order is out
         o = self.rest.post("/v2/orders", payload) or {}        # type: ignore[union-attr]
+        if not isinstance(o, Mapping):
+            raise RestError("Alpaca answered an order that is not an object", 0)
         v = parse_order(o, self.client_of)
         if v is None:
             raise RestError("Alpaca answered an order that is not the one sent", 0)
@@ -368,8 +379,14 @@ class AlpacaAdapter(RestBrokerAdapter):
         ``status=all``) searched for our ``client_order_id``."""
         token = self.token_of(request.client_id)
         for o in self._recent_orders():
-            if o.get("client_order_id") == token:
-                return parse_order(o, self.client_of)
+            if isinstance(o, Mapping) and o.get("client_order_id") == token:
+                # an id used before (a new session counting from 1 again) names an old order:
+                # it is ours only if it is the same order. Otherwise Alpaca refused ours (a
+                # client_order_id is unique) and the answer is "not found".
+                same = (norm(str(o.get("symbol", ""))) == norm(request.symbol)
+                        and o.get("side") == ("buy" if request.quantity > 0 else "sell")
+                        and abs(_num(o.get("qty")) - abs(float(request.quantity))) <= 1e-9 * max(1.0, abs(request.quantity)))
+                return parse_order(o, self.client_of) if same else None
         return None
 
     def cancel_order(self, working: _Working) -> None:
@@ -395,15 +412,22 @@ class AlpacaAdapter(RestBrokerAdapter):
 
     def fetch_fills(self, working: Sequence[_Working]) -> list[VenueFill]:
         out: list[VenueFill] = []
+        after = self._after(self.since or 0)
         for w in working:
-            out.extend(self._activities({"order_id": w.broker_id}, _constant(w.client_id)))
+            # filtered here too: an account activity of another order is never ours, whatever
+            # the server did with the ``order_id`` parameter
+            out.extend(self._activities({"order_id": w.broker_id, "after": after},
+                                        lambda oid, w=w: w.client_id if oid == w.broker_id else None))
         return out
+
+    @staticmethod
+    def _after(since_ns: int) -> str:
+        return _dt.datetime.fromtimestamp(since_ns / 1e9, tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def fetch_fills_since(self, since_ns: int) -> list[VenueFill]:
         client_of_order = {str(o.get("id")): self.client_of(str(o.get("client_order_id", "")))
                            for o in self._recent_orders()}
-        after = _dt.datetime.fromtimestamp(since_ns / 1e9, tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return self._activities({"after": after}, client_of_order.get)
+        return self._activities({"after": self._after(since_ns)}, client_of_order.get)
 
     def _activities(self, params: Mapping, client_for: Callable[[str], str | None]) -> list[VenueFill]:
         """The ``FILL`` account activities (``GET /v2/account/activities/FILL``, paged by
@@ -414,12 +438,17 @@ class AlpacaAdapter(RestBrokerAdapter):
             page = self.rest.get("/v2/account/activities/FILL",                   # type: ignore[union-attr]
                                  {**params, "direction": "asc", "page_size": 100, "page_token": token}) or []
             for a in page:
+                if not isinstance(a, Mapping):
+                    continue
                 order_id = str(a.get("order_id", ""))
                 client = client_for(order_id)
                 if client is None:
                     continue
                 sign = 1.0 if a.get("side") == "buy" else -1.0
-                out.append(VenueFill(client, exec_id(order_id, _num(a.get("cum_qty"))),
+                cum = _num(a.get("cum_qty"))
+                # no cumulative quantity: the activity's own id, never one name for two fills
+                ident = exec_id(order_id, cum) if cum > 0 else f"{order_id}#{a.get('id', '')}"
+                out.append(VenueFill(client, ident,
                                      self.name_of(str(a.get("symbol", ""))), sign * _num(a.get("qty")),
                                      _num(a.get("price")), 0.0, parse_time(a.get("transaction_time"))))
             if len(page) < 100:

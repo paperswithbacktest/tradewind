@@ -33,7 +33,7 @@ import urllib.request
 
 import pytest
 
-from tradewind.live import BrokerAdapter, RiskLimits
+from tradewind.live import BrokerAdapter, RiskLimits, rest
 from tradewind.live.adapter import AdapterError
 from tradewind.live.messages import (
     AccountSnapshot,
@@ -72,6 +72,7 @@ class BrokerContract:
             raise AssertionError("a contract test reached the network")
 
         monkeypatch.setattr(urllib.request, "urlopen", refuse)
+        monkeypatch.setattr(rest._OPENER, "open", refuse)                    # the transport's own opener
 
     @pytest.fixture
     def h(self, factory):

@@ -39,6 +39,8 @@ class AlpacaAccount:
                  max_order_notional: float | None = None, crypto: list[str] | None = None,
                  adapter: AlpacaAdapter | None = None, environ=None, state_path: str | None = None):
         self.send = bool(send)
+        if max_order_notional is not None and not (math.isfinite(max_order_notional) and max_order_notional >= 0):
+            raise AdapterError(f"max_order_notional {max_order_notional!r} is not a usable limit")
         self.max_order_notional = max_order_notional
         self.allowed = None if allowed is None else {a.upper() for a in allowed}
         self.crypto = {c.upper() for c in (crypto or [])}
@@ -129,6 +131,8 @@ class AlpacaAccount:
                 reason = f"notional {o.notional:,.2f} USD over max_order_notional {self.max_order_notional:,.2f}"
             elif not (o.price > 0 and math.isfinite(o.price)):
                 reason = "no reference price"
+            elif not (math.isfinite(o.quantity) and o.quantity):
+                reason = "an order of no (or an unusable) quantity"
             if reason:
                 row.update(status="refused", reason=reason)
                 continue
