@@ -1,0 +1,2 @@
+{"_source": "hand-written from the Binance Spot API docs, Symbol price ticker (GET /api/v3/ticker/price without a symbol): a list of {symbol, price}; not a recording",
+ "result": [{"symbol": "BTCUSDT", "price": "50000.00000000"}, {"symbol": "ETHUSDT", "price": "3000.00000000"}, {"symbol": "BNBUSDT", "price": "600.00000000"}]}

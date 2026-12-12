@@ -1,0 +1,2 @@
+{"_source": "hand-written from the Binance Spot API docs, Error codes (-2013 NO_SUCH_ORDER): the error body, HTTP 400; not a recording",
+ "code": -2013, "msg": "Order does not exist."}

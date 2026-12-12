@@ -10,6 +10,26 @@
     tell us what differs from the documentation (that is how an adapter stops being
     experimental).
 
+## Status of each broker
+
+"Tested on fixtures" means: the adapter passes the contract suite and its own tests on answers
+**written by hand from the broker's documentation**. It does **not** mean it works against the
+real broker: **no adapter below has ever been run against a real account, a paper account or a
+sandbox**, because nobody at Papers With Backtest holds one. An adapter stops being experimental
+only when a user has run it on a paper or sandbox account and reported back.
+
+| Broker | Adapter | Status | Environment by default | Daily run | Page |
+|---|---|---|---|---|---|
+| Interactive Brokers | `ibkr` | the original adapter (see its page for what has been run) | paper | `--broker ibkr` | [live-paper](live-paper.md) |
+| Kraken | `kraken` | the original adapter (see its page for what has been run) | paper | `--broker kraken` | [live-kraken](live-kraken.md) |
+| Alpaca | `alpaca` | tested on fixtures, **not proven in real** | paper | `--broker alpaca` (paper only) | below |
+| Tradier | `tradier` | tested on fixtures, **not proven in real** | sandbox | none | [Tradier](brokers/tradier.md) |
+| Binance (spot) | `binance` | tested on fixtures, **not proven in real** | testnet | none | [Binance](brokers/binance.md) |
+| TradeStation, Tastytrade, Bybit, Coinbase, Webull, Schwab, Public, Bitfinex, dYdX, FIX | none | planned, see section 4 | | | |
+
+Each page lists, under "What to check", the points of the documentation that were read
+indirectly and must be confirmed on a real sandbox account.
+
 ## 1. Rules that hold for every adapter
 
 1. **Paper or sandbox is the default.** A production endpoint needs an explicit option
@@ -42,10 +62,10 @@ hooks; the rest is shared.
 |---|---|
 | `SecretSet` | named secrets; `repr` shows names only; `scrub(text)`; `from_env({field: VAR})` names the missing variables, never values |
 | `HttpResponse`, `urllib_transport` | a transport is `(method, url, headers, body, timeout) -> HttpResponse` (a `(status, text)` pair also works); tests pass a function that answers from fixtures |
-| `HeaderAuth` | key and secret as fixed headers (Alpaca, Tradier's bearer token) |
-| `HmacAuth` | `signer(request, secrets, now) -> headers`: Binance, Bybit, Webull and Bitfinex-style signatures |
+| `HeaderAuth` | key and secret as fixed headers (Alpaca) |
+| `HmacAuth` | `signer(request, secrets, now) -> headers`: Binance, Bybit, Webull and Bitfinex-style signatures; also a computed header such as Tradier's `Bearer` token. The signer may rewrite `request.url` and `request.body` (Binance appends the signature to the query); what it leaves there is sent |
 | `OAuth2Auth` | bearer token renewed before it expires and once after a 401; a rotated refresh token is kept and handed to `on_rotate` (Schwab, TradeStation, Tastytrade) |
-| `RestClient` | JSON over HTTP: `RateLimiter`, retries (429 always, honouring `Retry-After`; 5xx and network errors for a read only), `RestError(status, code, body)`, logging of method, path and status only |
+| `RestClient` | JSON or form-encoded (`form=`) over HTTP: `RateLimiter`, retries (429 always, honouring `Retry-After`; 5xx and network errors for a read only), `RestError(status, code, body)`, logging of method, path and status only |
 | `ModeGuard` | `check(base_url, live, environ)`: paper allowed, production only with both keys, an unknown URL refused |
 | `RestBrokerAdapter` | the `BrokerAdapter` plumbing; hooks: `open_session`, `translate`, `send`, `recover`, `cancel_order`, `fetch_orders`, `fetch_fills`, `fetch_account`, `fetch_positions`, `fetch_open_orders`, `fetch_fills_since`, optionally `receive` (a stream thread's queue) |
 | `VenueOrder`, `VenueFill` | what the hooks return: the broker's order and execution reduced to Tradewind's (statuses `working`, `partial`, `filled`, `canceled`, `expired`, `rejected`) |
@@ -135,6 +155,19 @@ no option to reach the production endpoint from the command line. In Python,
 - Orders at Alpaca are not tied to the broker's own ids after a restart without a state file:
   keep it.
 
+## 3b. Tradier and Binance (second and third adapters)
+
+Built on the same toolkit and the same contract suite as Alpaca; each has its own page with what
+it covers, its error table and the points to check on a real sandbox: [Tradier](brokers/tradier.md)
+(US stocks and ETFs, sandbox) and [Binance spot](brokers/binance.md) (testnet). Both are
+**tested on fixtures, not proven in real**; neither is in the daily run (Tradier has no
+opening-auction duration for the daily run's market-on-open orders; Binance has no day orders and
+no positions, only balances).
+
+What they added to the toolkit: form-encoded bodies, an authenticator that rewrites the request
+(a signature in the query), the error text read from `msg`, `fault.faultstring` and
+`errors.error`, and a rewrite of Tradier's HTTP 400 quota answer to a 429 for reads only.
+
 ## 4. The plan for the other brokers
 
 Effort is in person-days for one developer who knows the toolkit, **including** the harness,
@@ -198,7 +231,9 @@ point to settle before the work starts, not a statement about the broker.
 
 **Tradier.** Docs: `docs.tradier.com` (getting started, rate limiting). Production
 `https://api.tradier.com/v1/`, sandbox `https://sandbox.tradier.com/v1/`. A token for one
-environment gives 401 on the other, which makes a good second guard. Limits per minute and per
+environment gives 401 on the other, which makes a good second guard. **Built** (see
+[Tradier](brokers/tradier.md)); the order `tag` of the order form, not found when this plan was
+written, is what the adapter uses as the client id, to be confirmed on a sandbox. Limits per minute and per
 token: 120 standard and market-data calls in production, 60 in the sandbox, 60 for trading;
 an excess answers HTTP 400 with "Quota Violation" in the body (detect it there). Account events
 by HTTP stream or WebSocket (protocol detail not read). No futures. Client order id and

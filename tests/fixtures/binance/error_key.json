@@ -1,0 +1,2 @@
+{"_source": "hand-written from the Binance Spot API docs, Error codes (-2015 REJECTED_MBX_KEY): the error body, HTTP 401; not a recording",
+ "code": -2015, "msg": "Invalid API-key, IP, or permissions for action."}

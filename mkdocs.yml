@@ -128,6 +128,7 @@ nav:
       - Meta-portfolio, daily, on Kraken: live-kraken-daily.md
       - Other brokers (plan, Alpaca paper): brokers.md
       - Tradier (sandbox): brokers/tradier.md
+      - Binance spot (testnet): brokers/binance.md
       - Keeping IB Gateway running: keeping-ib-gateway-running.md
   - Analyzers: analyzers.md
   - Plots and tear sheets: plots.md

@@ -1,0 +1,4 @@
+{"_source": "hand-written from the Binance Spot API docs, New order (POST /api/v3/order), newOrderRespType RESULT: the 200 response; not a recording",
+ "symbol": "BTCUSDT", "orderId": 28, "orderListId": -1, "clientOrderId": "tw-test-0001", "transactTime": 1765470000100,
+ "price": "0.00000000", "origQty": "10.00000000", "executedQty": "0.00000000", "cummulativeQuoteQty": "0.00000000",
+ "status": "NEW", "timeInForce": "GTC", "type": "MARKET", "side": "BUY", "workingTime": 1765470000100, "selfTradePreventionMode": "NONE"}

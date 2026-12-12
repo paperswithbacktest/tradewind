@@ -35,6 +35,12 @@ unchanged.
   executions priced from the average fill price. **Experimental**: written from Tradier's
   documentation, tested on hand-written answers, never run against Tradier or its sandbox. No
   `--broker tradier` in the daily run (no opening-auction duration).
+- `tradewind.live.binance.BinanceAdapter` (`docs/brokers/binance.md`): crypto **spot** on a Binance
+  **testnet** account, by REST polling; HMAC SHA256 signed queries (the documented example is a
+  test), lot and tick rounding, balances as positions, a 418 never retried, commissions priced
+  in the quote asset. **Experimental**: written from Binance's documentation, tested on
+  hand-written answers, never run against Binance or its testnet. No `--broker binance` in the
+  daily run.
 - `RestClient`: a `form=` body (`application/x-www-form-urlencoded`), an authenticator may
   rewrite the prepared request's `url` and `body` (a signature appended to the query), and the
   error text is read from `msg`, `fault.faultstring` and `errors.error` as well as `message`.
