@@ -29,7 +29,8 @@ only when a user has run it on a paper or sandbox account and reported back.
 | Bybit (spot) | `bybit` | tested on fixtures, **not proven in real** | testnet (demo trading accepted) | none | [Bybit](brokers/bybit.md) |
 | Tastytrade | `tastytrade` | tested on fixtures, **not proven in real** | sandbox (`api.cert.tastyworks.com`) | none | [Tastytrade](brokers/tastytrade.md) |
 | Bitfinex (exchange wallet) | `bitfinex` | tested on fixtures, **not proven in real** | a paper-trading sub-account (the guard is on the key: `PPT_ENABLED`) | none | [Bitfinex](brokers/bitfinex.md) |
-| TradeStation, Webull, Schwab, Public, dYdX, FIX | none | planned, see section 4 | | | |
+| dYdX v4 (perpetuals) | `dydx` | tested on fixtures, **not proven in real**; signing through an `OrderNode` you supply | testnet indexer | none | [dYdX](brokers/dydx.md) |
+| TradeStation, Webull, Schwab, Public, FIX | none | planned, see section 4 | | | |
 
 Each page lists, under "What to check", the points of the documentation that were read
 indirectly and must be confirmed on a real sandbox account.

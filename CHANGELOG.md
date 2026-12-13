@@ -68,6 +68,12 @@ unchanged.
   integer `cid` kept in the state file, statuses read from the glossary's texts. **Experimental**:
   written from the documentation read on 2026-12-13, tested on hand-written answers, never run
   against Bitfinex.
+- `tradewind.live.dydx.DydxAdapter` (`docs/brokers/dydx.md`): dYdX v4 perpetuals, the indexer read
+  by REST (**testnet** by default) and orders placed through an `OrderNode` you supply: dYdX has
+  no API key, an order is a wallet-signed transaction, and its format is documented only through
+  dYdX's own client, so the signing stays outside Tradewind (no wallet secret in the adapter).
+  Long-term limit orders only. **Experimental**: written from the documentation read on
+  2026-12-13, tested on hand-written answers, never run against dYdX.
 - Tradier, after re-reading its documentation: the orders listing asks 1000 a page (the default
   is 25) and reads the next pages; `pending_cancel` and `cancelled` are known statuses; the
   plain-text quota answer and its expiry are read; an `errors` body in a 200 answer to an order

@@ -44,6 +44,8 @@ interface may change.
 
 ::: tradewind.live.bitfinex
 
+::: tradewind.live.dydx
+
 ::: tradewind.live.fake
 
 ## The daily run of a meta-portfolio

@@ -133,6 +133,7 @@ nav:
       - Bybit spot (testnet): brokers/bybit.md
       - Tastytrade (sandbox): brokers/tastytrade.md
       - Bitfinex (paper sub-account): brokers/bitfinex.md
+      - dYdX v4 (testnet, your signer): brokers/dydx.md
       - Keeping IB Gateway running: keeping-ib-gateway-running.md
   - Analyzers: analyzers.md
   - Plots and tear sheets: plots.md
