@@ -41,6 +41,16 @@ unchanged.
   in the quote asset. **Experimental**: written from Binance's documentation, tested on
   hand-written answers, never run against Binance or its testnet. No `--broker binance` in the
   daily run.
+- `tradewind.live.coinbase.CoinbaseAdapter` (`docs/brokers/coinbase.md`): crypto **spot** on
+  Coinbase Advanced Trade; a fresh ES256 JWT per request (`pip install tradewind[coinbase]`),
+  sizes and prices on the product's increments, balances as positions, adjusted fills reported
+  not applied. Coinbase has no paper account: the default is its static sandbox, and anything
+  real needs `live=True` and `TRADEWIND_COINBASE_LIVE=1`. **Experimental**: written from the
+  documentation read on 2026-12-13, tested on hand-written answers, never run against Coinbase.
+- Tradier, after re-reading its documentation: the orders listing asks 1000 a page (the default
+  is 25) and reads the next pages; `pending_cancel` and `cancelled` are known statuses; the
+  plain-text quota answer and its expiry are read; an `errors` body in a 200 answer to an order
+  is a refusal (after a lookup by `tag`), no longer `UNCONFIRMED`.
 - `RestClient`: a `form=` body (`application/x-www-form-urlencoded`), an authenticator may
   rewrite the prepared request's `url` and `body` (a signature appended to the query), and the
   error text is read from `msg`, `fault.faultstring` and `errors.error` as well as `message`.

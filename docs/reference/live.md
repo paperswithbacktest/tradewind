@@ -36,6 +36,8 @@ interface may change.
 
 ::: tradewind.live.binance
 
+::: tradewind.live.coinbase
+
 ::: tradewind.live.fake
 
 ## The daily run of a meta-portfolio

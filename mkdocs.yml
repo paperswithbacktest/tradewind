@@ -129,6 +129,7 @@ nav:
       - Other brokers (plan, Alpaca paper): brokers.md
       - Tradier (sandbox): brokers/tradier.md
       - Binance spot (testnet): brokers/binance.md
+      - Coinbase Advanced Trade (spot): brokers/coinbase.md
       - Keeping IB Gateway running: keeping-ib-gateway-running.md
   - Analyzers: analyzers.md
   - Plots and tear sheets: plots.md

@@ -25,7 +25,8 @@ only when a user has run it on a paper or sandbox account and reported back.
 | Alpaca | `alpaca` | tested on fixtures, **not proven in real** | paper | `--broker alpaca` (paper only) | below |
 | Tradier | `tradier` | tested on fixtures, **not proven in real** | sandbox | none | [Tradier](brokers/tradier.md) |
 | Binance (spot) | `binance` | tested on fixtures, **not proven in real** | testnet | none | [Binance](brokers/binance.md) |
-| TradeStation, Tastytrade, Bybit, Coinbase, Webull, Schwab, Public, Bitfinex, dYdX, FIX | none | planned, see section 4 | | | |
+| Coinbase Advanced Trade (spot) | `coinbase` | tested on fixtures, **not proven in real** | static sandbox (no paper account: two keys for anything real) | none | [Coinbase](brokers/coinbase.md) |
+| TradeStation, Tastytrade, Bybit, Webull, Schwab, Public, Bitfinex, dYdX, FIX | none | planned, see section 4 | | | |
 
 Each page lists, under "What to check", the points of the documentation that were read
 indirectly and must be confirmed on a real sandbox account.

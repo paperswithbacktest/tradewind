@@ -1,0 +1,2 @@
+{"_source": "hand-written from docs.cdp.coinbase.com, Cancel Orders (POST /api/v3/brokerage/orders/batch_cancel): results[] {success, failure_reason, order_id}. Not a recording",
+ "results": [{"success": false, "failure_reason": "ORDER_IS_FULLY_FILLED", "order_id": "11111-00000-000000"}]}
