@@ -81,6 +81,10 @@ unchanged.
 - `RestClient`: a `form=` body (`application/x-www-form-urlencoded`), an authenticator may
   rewrite the prepared request's `url` and `body` (a signature appended to the query), and the
   error text is read from `msg`, `fault.faultstring` and `errors.error` as well as `message`.
+- `docs/brokers.md`: the status of every broker of the plan ("tested on fixtures, not proven in
+  real" for each adapter written) and the list of those **not written because their documentation
+  could not be obtained** on 2026-12-13 (Charles Schwab, TradeStation, Webull, Public, the generic
+  FIX connector), with the pages tried and why they could not be used.
 - `docs/brokers.md`: the plan for the other brokers (Tradier, Public, Webull, Charles Schwab,
   TradeStation, Tastytrade, Binance, Bybit, Coinbase, Bitfinex, dYdX, then FIX: a generic
   adapter and, on request, Bloomberg EMSX, Trading Technologies, Wolverine, Clear Street, SS&C

@@ -30,10 +30,30 @@ only when a user has run it on a paper or sandbox account and reported back.
 | Tastytrade | `tastytrade` | tested on fixtures, **not proven in real** | sandbox (`api.cert.tastyworks.com`) | none | [Tastytrade](brokers/tastytrade.md) |
 | Bitfinex (exchange wallet) | `bitfinex` | tested on fixtures, **not proven in real** | a paper-trading sub-account (the guard is on the key: `PPT_ENABLED`) | none | [Bitfinex](brokers/bitfinex.md) |
 | dYdX v4 (perpetuals) | `dydx` | tested on fixtures, **not proven in real**; signing through an `OrderNode` you supply | testnet indexer | none | [dYdX](brokers/dydx.md) |
-| TradeStation, Webull, Schwab, Public, FIX | none | planned, see section 4 | | | |
+| Charles Schwab | none | **not written: documentation not obtained** | | | below |
+| TradeStation | none | **not written: documentation not obtained** | | | below |
+| Webull | none | **not written: documentation not obtained** | | | below |
+| Public | none | **not written: documentation not obtained** | | | below |
+| FIX, generic | none | **not written: documentation not obtained** | | | below |
+| Bloomberg EMSX, Trading Technologies, Wolverine, Clear Street, SS&C Eze | none | on request (section 4.3) | | | |
 
-Each page lists, under "What to check", the points of the documentation that were read
-indirectly and must be confirmed on a real sandbox account.
+Each page lists, under "What to check", the points the documentation left open, to be confirmed
+on a real paper or sandbox account.
+
+**Documentation not obtained (2026-12-13).** An adapter is written only from the broker's
+documentation read that day (URL and date in `CLEANROOM.md`), never from memory. For these the
+pages could not be read in a usable form, so nothing was written:
+
+| Broker | What was tried | Why it stopped |
+|---|---|---|
+| Charles Schwab | developer.schwab.com/, /products/trader-api--individual, /user-guides/get-started/authenticate-with-oauth | HTTP 403 on every page |
+| TradeStation | api.tradestation.com/docs/ (read: SIM and live hosts, OAuth2 refresh, rate limits, HTTP basics), /docs/specification | the endpoint reference (orders, positions, balances) is drawn by JavaScript: the fetched page has no endpoint in it; /docs/llms.txt answers 404; the only machine-readable specification found (github.com/tradestation/api-docs) is the older Swagger 2.0 one, not v3 |
+| Webull | developer.webull.com/api-doc/, /apis/docs/authentication/overview, /authentication/signature (read, with a worked example), /trade-api/overview, /trade-api/stock, /reference/common-order-place, /reference/order-detail, /apis/docs/sdk (hosts), /webull-open-api-reference, /reference/custom/trading-api | the request and response schemas of the order, balance and position endpoints are empty on the fetched pages (rendered by JavaScript); no OpenAPI file is linked |
+| Public | public.com/api/docs, /resources/order-placement/place-order, get-order, cancel-order, preflight-single-leg, preflight-multi-leg, /resources/authorization/create-personal-access-token, /resources/account-details/get-account-portfolio-v2, /resources/list-accounts/get-accounts (all read) | **no page gives the API host**, the `instrument` and `expiration` objects are collapsed, rate limits are absent; /api/docs/getting-started and /api/docs/llms.txt answer 403. Public also has no paper environment |
+| FIX, generic | fixtrading.org/standards/fix-4-4/, /standards/fix-protocol/, /standards/technical-standards/, /fixsession/, /packages/fix-tagvalue-encoding/, /packages/fix-4-4-specification-with-20030618-errata/, /legacy-fix-specifications/; orchimate.org (FIX Latest messages and fields: NewOrderSingle, ExecutionReport, OrderCancelRequest, Logon, SequenceReset, CheckSum, BodyLength) | the message layouts were readable, but the tag=value encoding (how `BodyLength` and `CheckSum` are computed: "see Volume 2") and the session protocol (sequence numbers, resend, gap fill) are in PDFs whose download links are placeholders; a session cannot interoperate without them |
+
+Each of these can be written as soon as someone provides the pages (a saved copy of the reference,
+an OpenAPI file, the FIX PDFs): open an issue with them.
 
 ## 1. Rules that hold for every adapter
 
@@ -160,14 +180,18 @@ no option to reach the production endpoint from the command line. In Python,
 - Orders at Alpaca are not tied to the broker's own ids after a restart without a state file:
   keep it.
 
-## 3b. Tradier and Binance (second and third adapters)
+## 3b. The other adapters
 
 Built on the same toolkit and the same contract suite as Alpaca; each has its own page with what
-it covers, its error table and the points to check on a real sandbox: [Tradier](brokers/tradier.md)
-(US stocks and ETFs, sandbox) and [Binance spot](brokers/binance.md) (testnet). Both are
-**tested on fixtures, not proven in real**; neither is in the daily run (Tradier has no
-opening-auction duration for the daily run's market-on-open orders; Binance has no day orders and
-no positions, only balances).
+it covers, its error table and the points to check on a real account: [Tradier](brokers/tradier.md)
+(US stocks and ETFs, sandbox), [Binance spot](brokers/binance.md) (testnet),
+[Coinbase Advanced Trade](brokers/coinbase.md) (spot; static sandbox, no paper account),
+[Bybit](brokers/bybit.md) (spot; testnet or demo trading), [Tastytrade](brokers/tastytrade.md)
+(US stocks and ETFs, sandbox), [Bitfinex](brokers/bitfinex.md) (exchange wallet; a paper
+sub-account, the guard on the key) and [dYdX v4](brokers/dydx.md) (perpetuals; the indexer, and
+orders through a signer you supply). All are **tested on fixtures, not proven in real**; none is in
+the daily run. Tradier and Binance were first written from memory (no network then) and re-read
+against their documentation on 2026-12-13; the corrections are on their pages.
 
 What they added to the toolkit: form-encoded bodies, an authenticator that rewrites the request
 (a signature in the query), the error text read from `msg`, `fault.faultstring` and
@@ -378,7 +402,8 @@ harness written from whatever specification the user is allowed to share.
 - **Geographic and regulatory limits** (Bybit refuses US addresses; Coinbase geofences) are
   the user's to check; the docs of each adapter will say so.
 - **Dependencies**: keep the standard library as the default. Optional extras so far:
-  `websockets` (Alpaca stream). Foreseen: a cryptography package (Coinbase JWT; perhaps dYdX),
-  a gRPC package (Webull events, dYdX), the Bloomberg SDK (EMSX).
+  `websockets` (Alpaca stream), `cryptography` (`tradewind[coinbase]`: ES256 JWTs). dYdX's signing
+  stays outside Tradewind (an `OrderNode` the user writes). Foreseen: a gRPC package (Webull
+  events), the Bloomberg SDK (EMSX).
 - **Maintenance**: eleven retail APIs and five institutional ones change without notice. Each
   adapter carries its documentation pages and the date they were read in `CLEANROOM.md`.
