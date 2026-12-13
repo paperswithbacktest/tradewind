@@ -1,0 +1,2 @@
+{"_source": "hand-written from docs.bitfinex.com/reference/rest-auth-info-user: a positional array, [0] ID, [1] EMAIL, [21] PPT_ENABLED (1 for a paper-trading account). Not a recording",
+ "result": [1234567, "paper@example.invalid", "paper", 1700000000000, 0, null, null, "UTC", null, null, null, null, null, null, null, null, null, null, null, null, null, 1]}

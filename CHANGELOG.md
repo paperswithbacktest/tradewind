@@ -61,6 +61,13 @@ unchanged.
 - `OAuth2Auth`: `json_body=` (a token request as JSON), `default_expires=` (when the answer has no
   `expires_in`), and the client's headers on the token call (a required `User-Agent`); error
   text read from a nested `{"error": {"message", "errors": [...]}}` as well.
+- `tradewind.live.bitfinex.BitfinexAdapter` (`docs/brokers/bitfinex.md`): crypto **spot** on a
+  Bitfinex exchange wallet (REST v2). Paper trading is a sub-account on the production host, so
+  the guard is on the key: only a key whose user info says `PPT_ENABLED` trades without
+  `live=True` and `TRADEWIND_BITFINEX_LIVE=1`. HMAC SHA384 with a strictly increasing nonce,
+  integer `cid` kept in the state file, statuses read from the glossary's texts. **Experimental**:
+  written from the documentation read on 2026-12-13, tested on hand-written answers, never run
+  against Bitfinex.
 - Tradier, after re-reading its documentation: the orders listing asks 1000 a page (the default
   is 25) and reads the next pages; `pending_cancel` and `cancelled` are known statuses; the
   plain-text quota answer and its expiry are read; an `errors` body in a 200 answer to an order
