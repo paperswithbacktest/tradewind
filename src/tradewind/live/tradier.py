@@ -1,8 +1,8 @@
 """Tradier adapter: ``TradierAdapter`` on the Brokerage API (US stocks and ETFs), **experimental**.
 
-Written from Tradier's public documentation (docs.tradier.com: getting started, rate limiting,
-"Get User Profile", "Get Balances", "Get Positions", "Get Orders", "Place an Order", "Cancel an
-Order"). Never run against the real broker or its sandbox: its answers in the tests are
+Written from Tradier's public documentation (docs.tradier.com: endpoints, rate limits, error
+responses, "Get User Profile", "Get Account Balance", "Get Account Positions", "Get Account
+Orders", "Place Equity Order", "Cancel Order"; re-read on 2026-12-13). Never run against the real broker or its sandbox: its answers in the tests are
 hand-written from those pages (``tests/fixtures/tradier``). Treat it as unvalidated until you
 have run it on **your own sandbox account** (see ``docs/brokers/tradier.md`` for the points
 that must be confirmed there).
@@ -22,8 +22,8 @@ a list of executions: an execution is the change since the last poll, named ``<o
 id>@<cumulative quantity>``, priced from the change in the average price. Two partial fills
 between two polls are therefore one execution at their average price.
 
-**Rate limit.** Tradier answers an excess with HTTP **400** and "Quota Violation" in the body,
-not 429. For a read, the transport rewrites that answer to a 429 so the shared client waits it
+**Rate limit.** Tradier answers an excess with HTTP **400** and a plain-text body "Quota
+Violation: Expires <epoch milliseconds>", not 429. For a read, the transport rewrites that answer to a 429 so the shared client waits it
 out; for an order it does not (an order is never retried): it is a refusal, reported as such.
 """
 
@@ -56,6 +56,7 @@ from .rest import (
     VenueFill,
     VenueOrder,
     _as_response,
+    _detail,
     _Working,
     client_token,
     urllib_transport,
@@ -73,10 +74,12 @@ DEFAULT_RATE = (60, 60.0)
 _TAG = re.compile(r"[A-Za-z0-9-]{1,255}")
 _HASHED = re.compile(r"tw[0-9a-f]{24}")
 
-#: Tradier order status -> the reduced status ("Get Orders"); an unknown one is an error
+#: Tradier order status -> the reduced status ("Get Account Orders": the response lists ``canceled``
+#: and ``pending_cancel``, the filter ``cancelled``; both spellings are read); an unknown one is an error
 STATUS = {
-    "open": WORKING, "pending": WORKING, "partially_filled": PARTIAL, "filled": FILLED,
-    "canceled": CANCELED, "expired": EXPIRED, "rejected": REJECTED, "error": REJECTED,
+    "open": WORKING, "pending": WORKING, "pending_cancel": WORKING, "partially_filled": PARTIAL,
+    "filled": FILLED, "canceled": CANCELED, "cancelled": CANCELED, "expired": EXPIRED, "rejected": REJECTED,
+    "error": REJECTED,
 }
 ORDER_TYPE = {"MKT": "market", "LMT": "limit", "STP": "stop", "STP LMT": "stop_limit"}
 DURATION = {"DAY": "day", "GTC": "gtc"}
@@ -95,12 +98,20 @@ def _bearer(request, secrets: SecretSet, now: float) -> dict:
     return {"Authorization": f"Bearer {secrets.get('token')}"}
 
 
-def _quota_wait(headers: Mapping[str, str], clock: Callable[[], float]) -> float:
+_EXPIRES = re.compile(r"expires\s+(\d+)", re.IGNORECASE)
+
+
+def _quota_wait(headers: Mapping[str, str], clock: Callable[[], float], text: str = "") -> float:
+    """Seconds to wait: ``X-Ratelimit-Expiry`` (epoch milliseconds), else the "Expires <ms>" of
+    the plain-text body, else 60."""
     h = {k.lower(): v for k, v in headers.items()}
     try:
         expiry = float(h["x-ratelimit-expiry"])
     except (KeyError, ValueError):
-        return 60.0
+        m = _EXPIRES.search(text or "")
+        if m is None:
+            return 60.0
+        expiry = float(m.group(1))
     expiry = expiry / 1000.0 if expiry > 1e11 else expiry            # epoch milliseconds, or seconds
     return max(1.0, min(60.0, expiry - clock()))
 
@@ -113,7 +124,7 @@ def quota_transport(inner: Callable | None = None, clock: Callable[[], float] = 
     def transport(method, url, headers, body, timeout):
         resp = _as_response(inner(method, url, headers, body, timeout))
         if method.upper() != "POST" and resp.status == 400 and "quota violation" in resp.text.lower():
-            return HttpResponse(429, resp.text, {**dict(resp.headers), "Retry-After": f"{_quota_wait(resp.headers, clock):g}"})
+            return HttpResponse(429, resp.text, {**dict(resp.headers), "Retry-After": f"{_quota_wait(resp.headers, clock, resp.text):g}"})
         return resp
 
     return transport
@@ -293,6 +304,14 @@ class TradierAdapter(RestBrokerAdapter):
         self.remember(payload["tag"], request.client_id)
         self._positions = None                                  # stale once an order is out
         answer = self.rest.post(self._path("orders"), form=payload)       # type: ignore[union-attr]
+        if isinstance(answer, Mapping) and "errors" in answer and "order" not in answer:
+            # "the place order API also returns 200 for errors from downstream systems" (error
+            # responses page): a refusal, but the orders are searched for our tag first
+            found = self.recover(request)
+            if found is not None:
+                return found
+            return VenueOrder(request.client_id, "", request.symbol, float(request.quantity), REJECTED,
+                              reason=self.rest.scrub(_detail(answer) or "refused by Tradier"))   # type: ignore[union-attr]
         if not isinstance(answer, Mapping) or "fault" in answer or "errors" in answer:
             raise TradierFormatError("Tradier's answer to an order is not the documented one", 200)
         order = answer.get("order")
@@ -300,8 +319,18 @@ class TradierAdapter(RestBrokerAdapter):
             raise TradierFormatError("Tradier's answer to an order has no order id", 200)
         return VenueOrder(request.client_id, str(order["id"]), request.symbol, float(request.quantity), WORKING)
 
+    #: orders asked per page ("Get Account Orders": ``limit`` defaults to 25) and pages read at most
+    PAGE, MAX_PAGES = 1000, 10
+
     def _listing(self) -> list[Mapping]:
-        return rows(self.rest.get(self._path("orders"), {"includeTags": True}), "orders", "order")   # type: ignore[union-attr]
+        out: list[Mapping] = []
+        for page in range(1, self.MAX_PAGES + 1):
+            got = rows(self.rest.get(self._path("orders"), {"includeTags": True, "limit": self.PAGE,   # type: ignore[union-attr]
+                                                             "page": page}), "orders", "order")
+            out.extend(got)
+            if len(got) < self.PAGE:
+                break
+        return out
 
     def recover(self, request: OrderRequest) -> VenueOrder | None:
         """After an ambiguous failure: the account's orders searched for our ``tag``. If Tradier

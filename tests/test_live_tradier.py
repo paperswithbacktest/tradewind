@@ -209,9 +209,11 @@ class Script:
     def __init__(self, *steps):
         self.steps = list(steps)
         self.calls: list[tuple[str, str]] = []
+        self.urls: list[str] = []
 
     def __call__(self, method, url, headers, body, timeout):
         self.calls.append((method, urllib.parse.urlsplit(url).path))
+        self.urls.append(url)
         step = self.steps.pop(0) if len(self.steps) > 1 else self.steps[0]
         if isinstance(step, BaseException):
             raise step
@@ -228,6 +230,12 @@ def adapter_on(script, slept=None, **kw):
 
 def quota():
     return ok(fixture("quota_400.json"), 400)
+
+
+def quota_text(expires_ms=None):
+    """The documented shape: a plain-text body "Quota Violation: Expires <epoch ms>"."""
+    body = "Quota Violation" + (f": Expires {expires_ms}" if expires_ms is not None else "")
+    return HttpResponse(400, body, {"Content-Type": "plain/text"})
 
 
 def req(**kw):
@@ -460,6 +468,47 @@ class TestErrors:
         a.fetch_account()
         assert slept == [12.0]
 
+    def test_the_plain_text_quota_answer_is_read_and_its_expiry_followed(self):
+        script = Script(quota_text((1_800_000_000 + 9) * 1000), ok(fixture("balances.json")))
+        slept = []
+        rest = make_client(SecretSet(token=TOKEN), transport=script, sleep=slept.append, clock=lambda: 1_800_000_000.0)
+        a = TradierAdapter(rest, account_id=ACCOUNT, environ={})
+        assert a.fetch_account()[1] == 100420.5
+        assert slept == [9.0]
+
+    def test_an_error_inside_a_200_to_an_order_is_a_refusal_after_a_lookup(self):
+        script = Script(ok({"positions": "null"}), ok({"errors": {"error": ["TradingDeniedForSecurity"]}}),
+                        ok({"orders": "null"}))
+        a, _ = adapter_on(script)
+        a.place(req())
+        (rej,) = of_type(a.drain(), Rejected)
+        assert "TradingDeniedForSecurity" in rej.reason and "UNCONFIRMED" not in rej.reason
+        assert [m for m, _ in script.calls].count("POST") == 1 and script.calls[-1][0] == "GET"
+
+    def test_an_error_inside_a_200_that_hides_an_order_is_found_by_its_tag(self):
+        row = {**fixture("order_row.json"), "tag": "c-1"}
+        script = Script(ok({"positions": "null"}), ok({"errors": {"error": ["OmsUnavailable"]}}),
+                        ok({"orders": {"order": row}}))
+        a, _ = adapter_on(script)
+        a.place(req())
+        (ack,) = of_type(drain_all(a), Ack)
+        assert ack.broker_id == "228749"
+
+    def test_the_orders_listing_asks_for_a_large_page_and_reads_the_next(self):
+        page = [{**fixture("order_row.json"), "id": i, "tag": "x"} for i in range(3)]
+        script = Script(ok({"orders": {"order": page}}), ok({"orders": {"order": page[:1]}}))
+        a, _ = adapter_on(script)
+        a.PAGE = 3
+        assert len(a._listing()) == 4
+        queries = [dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(u).query)) for u in script.urls]
+        assert [q["page"] for q in queries] == ["1", "2"] and queries[0]["limit"] == "3"
+        assert queries[0]["includeTags"] == "true"
+
+    @pytest.mark.parametrize("status,want", [("pending_cancel", "working"), ("cancelled", "canceled"),
+                                             ("canceled", "canceled")])
+    def test_documented_statuses(self, status, want):
+        assert parse_order({**fixture("order_row.json"), "status": status}, "c").status == want
+
     def test_the_quota_answer_of_an_order_is_a_refusal_never_a_retry(self):
         script = Script(ok(fixture("positions.json")), quota())
         a, slept = adapter_on(script)
@@ -494,7 +543,6 @@ class TestErrors:
         ok("<html>bad gateway</html>"),                       # not JSON
         ok('{"order": {"id": 1'),                             # truncated
         ok({"order": {"status": "ok"}}),                      # no id
-        ok({"errors": {"error": ["x"]}}),                     # an error inside a success status
         ok([]),
     ])
     def test_a_malformed_answer_to_an_order_is_unconfirmed_not_accepted(self, answer):

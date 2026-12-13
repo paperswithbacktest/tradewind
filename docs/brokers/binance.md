@@ -61,6 +61,7 @@ Every failure ends in a typed `RestError` (`status`, scrubbed `body`, Binance's 
 | 401 or -2015 on connect | `RestError` naming the likely causes (wrong key, IP or permission restriction, key of the other environment); no secret in it |
 | -1021 | `RestError` saying the clock is off |
 | 429 | waited out with `Retry-After`, up to `retries` times, then `RestError(429)` |
+| 403 (a web application firewall rule: a rate or security block, per the general information page) | not retried: `RestError(403)`; on an order, a refusal |
 | **418** (IP ban) | **never retried**: `RestError(418)` with Binance's text, which says until when |
 | a refusal such as -2010 (insufficient balance) | `Rejected` with Binance's text |
 | time-out or network error on a read | retried, then `RestError(status=0)` |
@@ -68,15 +69,31 @@ Every failure ends in a typed `RestError` (`status`, scrubbed `body`, Binance's 
 | JSON that is not the documented shape (`BinanceFormatError`) | on a read, a `Notice` (poll) or a down `Connection` with no figures (snapshot); on an order, as above |
 | unknown order status | `BinanceFormatError`; the order stays working and a notice says why |
 
+## Corrections after reading the documentation (2026-12-13)
+
+The first version was written from memory. The pages were re-read on 2026-12-13 (URLs in
+`CLEANROOM.md`). Confirmed as written: the testnet base `https://testnet.binance.vision/api`
+and production `https://api.binance.com`; the `X-MBX-APIKEY` header; HMAC SHA256 of the query
+string (concatenated with the body, empty here), hex, and the documented example signature;
+`recvWindow` 5000 (the default; maximum 60000); `Retry-After` on 429 and 418; a 5XX means
+"execution status UNKNOWN" (so an order is looked up, never resent); -1007, -1021, -1022, -1121,
+-2010, -2013, -2015 as read; `newOrderRespType` `ACK`/`RESULT`/`FULL`; `timeInForce` required
+for `LIMIT` and `STOP_LOSS_LIMIT`; `DELETE /api/v3/order` by `orderId`. Nothing in the code had
+to change. Two points were **not** found on the pages and are listed below: the allowed
+characters and length of `newClientOrderId` (the adapter's 36 characters of `[.A-Za-z0-9:/_-]`
+are unconfirmed), and the HTTP 403 of the firewall (now in the error table).
+
 ## What to check on your testnet
 
+- the allowed characters and maximum length of `newClientOrderId` (not on the pages read; a
+  `-1100` "Illegal characters found in parameter" would say so);
 - the exact text and headers of the 429 and 418 answers (`Retry-After` in seconds?);
 - whether `newOrderRespType=RESULT` returns the fields read here (`executedQty`, `status`,
   `transactTime`);
 - the testnet's `exchangeInfo` for the symbols you trade (filters can differ from production);
 - how `myTrades` behaves with `limit=1000` and no start time (the full sync relies on it);
-- whether the testnet resets balances and orders (the plan says about monthly: a state file
-  that remembers client ids then refers to orders that no longer exist);
+- whether the testnet resets balances and orders (not on the pages read; if it does, a state
+  file that remembers client ids then refers to orders that no longer exist);
 - the commission asset on your account (BNB discount on or off).
 
 ## What it does not cover

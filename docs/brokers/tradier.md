@@ -51,9 +51,10 @@ fills between two polls are one execution at their average price. A full sync re
 executions already reported (same ids) and adds the rest, so an order is counted once.
 Commissions are reported as 0: the order object carries none.
 
-**Rate limit.** Tradier answers an excess with HTTP **400** and "Quota Violation" in the body.
-For a read the transport rewrites it to a 429 (`Retry-After` from the `X-Ratelimit-Expiry`
-header, else 60 s) so the shared client waits it out. For an order it does not: an order is
+**Rate limit.** Tradier answers an excess with HTTP **400** and a plain-text body
+"Quota Violation: Expires <epoch milliseconds>" (rate limits page). For a read the transport
+rewrites it to a 429 (`Retry-After` from the `X-Ratelimit-Expiry` header, else from the body's
+expiry, else 60 s) so the shared client waits it out. For an order it does not: an order is
 never retried, so it is reported as a refusal.
 
 ## Errors
@@ -66,22 +67,45 @@ Every failure ends in a typed `RestError` (with `status`, a scrubbed `body`, and
 | 401 | `RestError(401)` naming the two likely causes; the token is not in the message |
 | 429 | waited out with `Retry-After`, up to `retries` times, then `RestError(429)` |
 | 400 "Quota Violation" on a read | waited out; on an order a `Rejected` (not `UNCONFIRMED`) |
+| HTTP 200 whose body is `errors` (an order refused downstream: the error responses page says the place order API answers 200 for those) | the orders are searched for our `tag`; not found: `Rejected` with Tradier's text (a refusal, not `UNCONFIRMED`) |
 | time-out or network error on a read | retried, then `RestError(status=0)` |
 | time-out, 5xx or unreadable answer on an order | **never resent**: the orders are searched for our `tag`; found: acknowledged; not found: `Rejected` marked `UNCONFIRMED` (check the account, do not resend) |
 | JSON that is not the documented shape (`TradierFormatError`) | on a read, a `Notice` (poll) or a down `Connection` with no figures (snapshot); on an order, as above |
 | unknown order status | `TradierFormatError`; the order stays working and a notice says why |
 
+## Corrections after reading the documentation (2026-12-13)
+
+The first version was written from memory. The pages were re-read on 2026-12-13 (URLs in
+`CLEANROOM.md`) and the adapter changed where they differ:
+
+- the orders listing returns **25 orders by default**: the adapter now asks `limit=1000` and
+  reads the following pages (at most ten);
+- `pending_cancel` is a documented status (working); the status filter spells `cancelled`, the
+  response `canceled`: both are read;
+- the quota answer is **plain text** ("Quota Violation: Expires <epoch ms>", content type
+  `plain/text`), not JSON: its expiry is read from the body when the header is missing;
+- an order refused downstream comes back as HTTP **200** with an `errors` body: it is now a
+  refusal (after a lookup by `tag`), no longer an `UNCONFIRMED`.
+
+Confirmed as written: base URLs, separate sandbox token, form-encoded order body with `class`,
+`symbol`, `side` (`buy`, `sell`, `sell_short`, `buy_to_cover`), `quantity` in whole shares,
+`type`, `duration`, `price`, `stop`, `tag`; `DELETE /accounts/{id}/orders/{id}` answering
+`{"order": {"id", "status": "ok"}}`; the profile's `account` list; `total_cash` and
+`total_equity`; positions with a negative quantity for a short.
+
 ## What to check on your sandbox
 
-The shapes below were written from the documentation and may differ. Tell us:
+The documentation is silent on these points. Tell us:
 
-- whether `GET /accounts/{id}/orders?includeTags=true` returns `tag` (recovery and the restart
-  of an open order depend on it; without it an ambiguous order stays `UNCONFIRMED`);
+- **the `tag`**: the pages call it "user-defined" and give **no allowed characters and no
+  maximum length**; the adapter sends letters, digits and hyphens (else a 26-character hash).
+  The order schema of "Get Account Orders" does **not** list `tag` in the answer (only the
+  `includeTags` parameter): recovery after an ambiguous failure and the restart of an open order
+  depend on it being echoed; without it an ambiguous order stays `UNCONFIRMED`;
 - how far back the orders listing goes (the full sync only sees what it lists);
-- the exact text and headers of the quota answer (`X-Ratelimit-Expiry` in milliseconds?);
-- whether a rejected order carries `reason_description`;
-- the answer of a `DELETE` on an order already filled;
-- whether placing an order accepts a form body (as sent here) in the sandbox.
+- whether a rejected order carries a reason field (`reason_description` is not in the schema);
+- the shape of `positions` when the account holds one position or none (the page is ambiguous);
+- the answer of a `DELETE` on an order already filled.
 
 ## What it does not cover
 
