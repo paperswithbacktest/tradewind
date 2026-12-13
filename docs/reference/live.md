@@ -38,6 +38,8 @@ interface may change.
 
 ::: tradewind.live.coinbase
 
+::: tradewind.live.bybit
+
 ::: tradewind.live.fake
 
 ## The daily run of a meta-portfolio

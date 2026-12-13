@@ -47,6 +47,11 @@ unchanged.
   not applied. Coinbase has no paper account: the default is its static sandbox, and anything
   real needs `live=True` and `TRADEWIND_COINBASE_LIVE=1`. **Experimental**: written from the
   documentation read on 2026-12-13, tested on hand-written answers, never run against Coinbase.
+- `tradewind.live.bybit.BybitAdapter` (`docs/brokers/bybit.md`): crypto **spot** on a Bybit
+  unified account (V5), **testnet** by default (demo trading accepted); signed headers, the
+  `retCode` envelope read (10006 waited out on a read, a refusal on an order), lot and tick
+  rounding, balances as positions, executions in seven-day windows. **Experimental**: written
+  from the documentation read on 2026-12-13, tested on hand-written answers, never run against Bybit.
 - Tradier, after re-reading its documentation: the orders listing asks 1000 a page (the default
   is 25) and reads the next pages; `pending_cancel` and `cancelled` are known statuses; the
   plain-text quota answer and its expiry are read; an `errors` body in a 200 answer to an order
