@@ -52,6 +52,15 @@ unchanged.
   `retCode` envelope read (10006 waited out on a read, a refusal on an order), lot and tick
   rounding, balances as positions, executions in seven-day windows. **Experimental**: written
   from the documentation read on 2026-12-13, tested on hand-written answers, never run against Bybit.
+- `tradewind.live.tastytrade.TastytradeAdapter` (`docs/brokers/tastytrade.md`): US stocks and
+  ETFs on a Tastytrade **sandbox** account (`api.cert.tastyworks.com`); OAuth2 refresh with a
+  JSON body and a 15-minute token, the required `User-Agent`, the opening or closing action
+  chosen from the position, executions from the order's fills, recovery by
+  `external-identifier` (which the API does not deduplicate). **Experimental**: written from the
+  documentation read on 2026-12-13, tested on hand-written answers, never run against Tastytrade.
+- `OAuth2Auth`: `json_body=` (a token request as JSON), `default_expires=` (when the answer has no
+  `expires_in`), and the client's headers on the token call (a required `User-Agent`); error
+  text read from a nested `{"error": {"message", "errors": [...]}}` as well.
 - Tradier, after re-reading its documentation: the orders listing asks 1000 a page (the default
   is 25) and reads the next pages; `pending_cancel` and `cancelled` are known statuses; the
   plain-text quota answer and its expiry are read; an `errors` body in a 200 answer to an order

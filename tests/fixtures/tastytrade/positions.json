@@ -1,0 +1,4 @@
+{"_source": "hand-written from developer.tastytrade.com, List Account Positions and the CurrentPosition schema: symbol, instrument-type, quantity (decimal string), quantity-direction, average-open-price, multiplier. Not a recording",
+ "data": {"items": [{"account-number": "5WX01234", "symbol": "AAPL", "instrument-type": "Equity", "underlying-symbol": "AAPL", "quantity": "100", "quantity-direction": "Long", "average-open-price": "288.7", "close-price": "290.0", "multiplier": 1, "cost-effect": "Debit"},
+                    {"account-number": "5WX01234", "symbol": "TSLA", "instrument-type": "Equity", "underlying-symbol": "TSLA", "quantity": "10", "quantity-direction": "Short", "average-open-price": "250.0", "close-price": "245.0", "multiplier": 1, "cost-effect": "Credit"}]},
+ "context": "/accounts/5WX01234/positions"}

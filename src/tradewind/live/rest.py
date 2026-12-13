@@ -235,11 +235,14 @@ class OAuth2Auth:
     ``on_rotate`` (to be saved by the caller: nothing is written here)."""
 
     def __init__(self, secrets: SecretSet, token_url: str, *, margin: float = 60.0,
-                 on_rotate: Callable[[str], None] | None = None):
+                 on_rotate: Callable[[str], None] | None = None, json_body: bool = False,
+                 default_expires: float = 1800.0):
         self.secrets = secrets
         self.token_url = token_url
         self.margin = float(margin)
         self.on_rotate = on_rotate
+        self.json_body = bool(json_body)            # the token request as JSON (Tastytrade) or a form
+        self.default_expires = float(default_expires)   # when the answer has no expires_in
         self._expires = -math.inf
 
     def apply(self, request: PreparedRequest, now: float) -> None:
@@ -248,11 +251,17 @@ class OAuth2Auth:
         request.headers["Authorization"] = f"Bearer {self.secrets.get('access_token')}"
 
     def refresh(self, client: RestClient) -> bool:
-        body = urllib.parse.urlencode({"grant_type": "refresh_token",
-                                       "refresh_token": self.secrets.get("refresh_token"),
-                                       "client_id": self.secrets.get("client_id"),
-                                       "client_secret": self.secrets.get("client_secret")}).encode()
-        resp = client.send_raw("POST", self.token_url, {"Content-Type": "application/x-www-form-urlencoded",
+        fields = {"grant_type": "refresh_token", "refresh_token": self.secrets.get("refresh_token"),
+                  "client_id": self.secrets.get("client_id"), "client_secret": self.secrets.get("client_secret")}
+        fields = {k: v for k, v in fields.items() if v}
+        if self.json_body:
+            body = json.dumps(fields, separators=(",", ":")).encode()
+            ctype = "application/json"
+        else:
+            body = urllib.parse.urlencode(fields).encode()
+            ctype = "application/x-www-form-urlencoded"
+        # the client's own headers too (a broker may require its User-Agent on the token call)
+        resp = client.send_raw("POST", self.token_url, {**client.headers, "Content-Type": ctype,
                                                           "Accept": "application/json"}, body)
         if resp.status >= 400:
             raise RestError(f"token refresh refused (HTTP {resp.status})", resp.status,
@@ -267,7 +276,7 @@ class OAuth2Auth:
             self.secrets.update("refresh_token", str(data["refresh_token"]))
             if self.on_rotate is not None:
                 self.on_rotate(str(data["refresh_token"]))
-        self._expires = client.clock() + float(data.get("expires_in", 1800))
+        self._expires = client.clock() + float(data.get("expires_in") or self.default_expires)
         return True
 
 
@@ -425,6 +434,13 @@ def _detail(data: Mapping) -> str:
     for key in ("message", "msg", "error"):
         if isinstance(data.get(key), str) and data[key]:
             return data[key]
+    nested = data.get("error")
+    if isinstance(nested, Mapping):                      # {"error": {"code", "message", "errors": [...]}}
+        parts = [str(nested.get("message") or nested.get("code") or "")]
+        for e in nested.get("errors") or []:
+            if isinstance(e, Mapping):
+                parts.append(str(e.get("message") or e.get("code") or ""))
+        return "; ".join(p for p in parts if p)
     fault = data.get("fault")
     if isinstance(fault, Mapping) and fault.get("faultstring"):
         return str(fault["faultstring"])

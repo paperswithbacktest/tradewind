@@ -40,6 +40,8 @@ interface may change.
 
 ::: tradewind.live.bybit
 
+::: tradewind.live.tastytrade
+
 ::: tradewind.live.fake
 
 ## The daily run of a meta-portfolio

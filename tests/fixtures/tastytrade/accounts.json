@@ -1,0 +1,3 @@
+{"_source": "hand-written from developer.tastytrade.com, Accounts & Customers: GET /customers/me/accounts, data.items[].account.account-number and authority-level. Not a recording",
+ "data": {"items": [{"account": {"account-number": "5WX01234", "nickname": "Individual", "account-type-name": "Individual"}, "authority-level": "owner"}]},
+ "context": "/customers/me/accounts"}
