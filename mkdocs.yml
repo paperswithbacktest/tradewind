@@ -134,6 +134,9 @@ nav:
       - Tastytrade (sandbox): brokers/tastytrade.md
       - Bitfinex (paper sub-account): brokers/bitfinex.md
       - dYdX v4 (testnet, your signer): brokers/dydx.md
+      - TradeStation (SIM): brokers/tradestation.md
+      - Webull (test environment): brokers/webull.md
+      - Public (no paper, preview only): brokers/public.md
       - Keeping IB Gateway running: keeping-ib-gateway-running.md
   - Analyzers: analyzers.md
   - Plots and tear sheets: plots.md

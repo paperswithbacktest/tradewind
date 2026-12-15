@@ -74,6 +74,27 @@ unchanged.
   dYdX's own client, so the signing stays outside Tradewind (no wallet secret in the adapter).
   Long-term limit orders only. **Experimental**: written from the documentation read on
   2026-12-13, tested on hand-written answers, never run against dYdX.
+- `tradewind.live.tradestation.TradeStationAdapter` (`docs/brokers/tradestation.md`): US stocks and
+  ETFs on TradeStation's v3 API, the **SIM** by default (`sim-api.tradestation.com`); OAuth2 with a
+  refresh token (a 20-minute access token), the side (`BUY`, `SELL`, `SELLSHORT`, `BUYTOCOVER`)
+  chosen from the position, executions from the order's cumulative quantity and average price.
+  The order queries do not return the `OrderConfirmID`: an order is "ours" through the state file,
+  and after an ambiguous failure it is found only if exactly one order matches, else `UNCONFIRMED`.
+  **Experimental**: written from the OpenAPI specification the documentation site publishes, read on
+  2026-12-15, tested on hand-written answers, never run against TradeStation or its SIM.
+- `tradewind.live.webull.WebullAdapter` (`docs/brokers/webull.md`): US stocks and ETFs on Webull's
+  OpenAPI Trading API, the **test environment** by default (`api.sandbox.webull.com`); every request
+  signed with HMAC-SHA256 as the "Signature" page describes (checked on its worked example, the App
+  Secret never sent), an optional verified 2FA token, orders found again by `client_order_id`.
+  **Experimental**: written from the documentation read on 2026-12-15, tested on hand-written
+  answers, never run against Webull or its test environment.
+- `tradewind.live.public.PublicAdapter` (`docs/brokers/public.md`): US stocks and ETFs on the Public
+  API. Public documents **no paper environment**, so the adapter is read-and-preview by default
+  (`preview()` calls the broker's preflight endpoint; `place` is refused) and trades only with
+  `live=True` and `TRADEWIND_PUBLIC_LIVE=1`; secret key exchanged for a bearer token, `orderId` a
+  deterministic UUID (the deduplication key), executions from the order's `trades`. **Experimental**:
+  written from the documentation and the official SDK's models read on 2026-12-15, tested on
+  hand-written answers, never run against Public.
 - Tradier, after re-reading its documentation: the orders listing asks 1000 a page (the default
   is 25) and reads the next pages; `pending_cancel` and `cancelled` are known statuses; the
   plain-text quota answer and its expiry are read; an `errors` body in a 200 answer to an order

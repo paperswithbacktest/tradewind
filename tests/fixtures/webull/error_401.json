@@ -1,0 +1,7 @@
+{
+ "_source": "hand-written from developer.webull.com (read 2026-12-15), the 401 example of the reference pages. Not a recording",
+ "body": {
+  "error_code": "UNAUTHORIZED",
+  "message": "Insufficient permission"
+ }
+}

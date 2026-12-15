@@ -46,6 +46,12 @@ interface may change.
 
 ::: tradewind.live.dydx
 
+::: tradewind.live.tradestation
+
+::: tradewind.live.webull
+
+::: tradewind.live.public
+
 ::: tradewind.live.fake
 
 ## The daily run of a meta-portfolio

@@ -31,9 +31,9 @@ only when a user has run it on a paper or sandbox account and reported back.
 | Bitfinex (exchange wallet) | `bitfinex` | tested on fixtures, **not proven in real** | a paper-trading sub-account (the guard is on the key: `PPT_ENABLED`) | none | [Bitfinex](brokers/bitfinex.md) |
 | dYdX v4 (perpetuals) | `dydx` | tested on fixtures, **not proven in real**; signing through an `OrderNode` you supply | testnet indexer | none | [dYdX](brokers/dydx.md) |
 | Charles Schwab | none | **not written: documentation not obtained** | | | below |
-| TradeStation | none | **not written: documentation not obtained** | | | below |
-| Webull | none | **not written: documentation not obtained** | | | below |
-| Public | none | **not written: documentation not obtained** | | | below |
+| TradeStation | `tradestation` | tested on fixtures, **not proven in real** | SIM (`sim-api.tradestation.com`) | none | [TradeStation](brokers/tradestation.md) |
+| Webull | `webull` | tested on fixtures, **not proven in real** (the signature is checked on the documentation's worked example) | test environment (`api.sandbox.webull.com`) | none | [Webull](brokers/webull.md) |
+| Public | `public` | tested on fixtures, **not proven in real** | **no paper environment: read and preview only; two keys for any order** | none | [Public](brokers/public.md) |
 | FIX, generic | none | **not written: documentation not obtained** | | | below |
 | Bloomberg EMSX, Trading Technologies, Wolverine, Clear Street, SS&C Eze | none | on request (section 4.3) | | | |
 
@@ -42,14 +42,14 @@ on a real paper or sandbox account.
 
 **Documentation not obtained (2026-12-13).** An adapter is written only from the broker's
 documentation read that day (URL and date in `CLEANROOM.md`), never from memory. For these the
-pages could not be read in a usable form, so nothing was written:
+pages could not be read in a usable form, so nothing was written. (TradeStation, Webull and Public
+were read on 2026-12-15 by other public routes: the OpenAPI specification that TradeStation's own
+documentation site serves to the browser, the Markdown pages Webull lists in its `llms.txt`, and
+Public's documentation pages with its official SDK; their adapters are above.)
 
 | Broker | What was tried | Why it stopped |
 |---|---|---|
 | Charles Schwab | developer.schwab.com/, /products/trader-api--individual, /user-guides/get-started/authenticate-with-oauth | HTTP 403 on every page |
-| TradeStation | api.tradestation.com/docs/ (read: SIM and live hosts, OAuth2 refresh, rate limits, HTTP basics), /docs/specification | the endpoint reference (orders, positions, balances) is drawn by JavaScript: the fetched page has no endpoint in it; /docs/llms.txt answers 404; the only machine-readable specification found (github.com/tradestation/api-docs) is the older Swagger 2.0 one, not v3 |
-| Webull | developer.webull.com/api-doc/, /apis/docs/authentication/overview, /authentication/signature (read, with a worked example), /trade-api/overview, /trade-api/stock, /reference/common-order-place, /reference/order-detail, /apis/docs/sdk (hosts), /webull-open-api-reference, /reference/custom/trading-api | the request and response schemas of the order, balance and position endpoints are empty on the fetched pages (rendered by JavaScript); no OpenAPI file is linked |
-| Public | public.com/api/docs, /resources/order-placement/place-order, get-order, cancel-order, preflight-single-leg, preflight-multi-leg, /resources/authorization/create-personal-access-token, /resources/account-details/get-account-portfolio-v2, /resources/list-accounts/get-accounts (all read) | **no page gives the API host**, the `instrument` and `expiration` objects are collapsed, rate limits are absent; /api/docs/getting-started and /api/docs/llms.txt answer 403. Public also has no paper environment |
 | FIX, generic | fixtrading.org/standards/fix-4-4/, /standards/fix-protocol/, /standards/technical-standards/, /fixsession/, /packages/fix-tagvalue-encoding/, /packages/fix-4-4-specification-with-20030618-errata/, /legacy-fix-specifications/; orchimate.org (FIX Latest messages and fields: NewOrderSingle, ExecutionReport, OrderCancelRequest, Logon, SequenceReset, CheckSum, BodyLength) | the message layouts were readable, but the tag=value encoding (how `BodyLength` and `CheckSum` are computed: "see Volume 2") and the session protocol (sequence numbers, resend, gap fill) are in PDFs whose download links are placeholders; a session cannot interoperate without them |
 
 Each of these can be written as soon as someone provides the pages (a saved copy of the reference,
@@ -188,8 +188,10 @@ it covers, its error table and the points to check on a real account: [Tradier](
 [Coinbase Advanced Trade](brokers/coinbase.md) (spot; static sandbox, no paper account),
 [Bybit](brokers/bybit.md) (spot; testnet or demo trading), [Tastytrade](brokers/tastytrade.md)
 (US stocks and ETFs, sandbox), [Bitfinex](brokers/bitfinex.md) (exchange wallet; a paper
-sub-account, the guard on the key) and [dYdX v4](brokers/dydx.md) (perpetuals; the indexer, and
-orders through a signer you supply). All are **tested on fixtures, not proven in real**; none is in
+sub-account, the guard on the key), [dYdX v4](brokers/dydx.md) (perpetuals; the indexer, and
+orders through a signer you supply), [TradeStation](brokers/tradestation.md) (US stocks and ETFs,
+SIM), [Webull](brokers/webull.md) (US stocks and ETFs, test environment) and
+[Public](brokers/public.md) (US stocks and ETFs; **no paper environment**: read and preview only). All are **tested on fixtures, not proven in real**; none is in
 the daily run. Tradier and Binance were first written from memory (no network then) and re-read
 against their documentation on 2026-12-13; the corrections are on their pages.
 

@@ -1,0 +1,27 @@
+{
+ "_source": "hand-written from the OpenAPI 3.0.3 specification published at api.tradestation.com/docs/specification/ (read 2026-12-15), Get Balances, the 200 example (the Margin account). Not a recording",
+ "Balances": [
+  {
+   "AccountID": "123456782",
+   "AccountType": "Margin",
+   "CashBalance": "39735538.661",
+   "BuyingPower": "39735498.661",
+   "Equity": "39893233.6211",
+   "MarketValue": "157727.6092",
+   "TodaysProfitLoss": "982.8001",
+   "UnclearedDeposit": "0",
+   "BalanceDetail": {
+    "CostOfPositions": "134589.21",
+    "DayTrades": "0",
+    "MaintenanceRate": "29720.06",
+    "OptionBuyingPower": "39735538.661",
+    "OptionsMarketValue": "0",
+    "OvernightBuyingPower": "39735458.661",
+    "RequiredMargin": "134589.21",
+    "RealizedProfitLoss": "0",
+    "UnrealizedProfitLoss": "23138.3992000534"
+   },
+   "Commission": "0"
+  }
+ ]
+}

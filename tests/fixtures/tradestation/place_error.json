@@ -1,0 +1,10 @@
+{
+ "_source": "hand-written from the OpenAPI 3.0.3 specification published at api.tradestation.com/docs/specification/ (read 2026-12-15), Place Order, the Errors element of the 200 example. Not a recording",
+ "Errors": [
+  {
+   "Error": "FAILED",
+   "Message": "Order failed. Reason: Type = LMT has invalid Price greater than absolute maximum",
+   "OrderID": "1234567"
+  }
+ ]
+}

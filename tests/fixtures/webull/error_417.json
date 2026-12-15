@@ -1,0 +1,7 @@
+{
+ "_source": "hand-written from developer.webull.com (read 2026-12-15), the 417 example of the reference pages. Not a recording",
+ "body": {
+  "error_code": "INVALID_PARAMETER",
+  "message": "Parameter error, phone"
+ }
+}
