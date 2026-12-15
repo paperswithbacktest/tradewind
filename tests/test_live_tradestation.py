@@ -483,3 +483,34 @@ def test_a_429_on_an_order_is_a_refusal_not_a_retry_loop():
     posts = [p for m, p in script.paths if m == "POST" and p == "/v3/orderexecution/orders"]
     assert len(posts) == 4, "a 429 means the broker took nothing: waited out and retried, then reported"
     assert slept
+
+
+def test_a_failing_state_file_does_not_turn_a_placed_order_into_a_lost_one(tmp_path):
+    h = TradeStationHarness(state_path=str(tmp_path / "no" / "state.json"))
+    h.adapter.connect()
+    os.chmod(tmp_path, 0o500)
+    try:
+        h.adapter.place(h.request("c-1", 10))
+        out = drain_all(h.adapter)
+    finally:
+        os.chmod(tmp_path, 0o700)
+    assert [a.client_id for a in of_type(out, Ack)] == ["c-1"] and len(h.orders_sent()) == 1
+
+
+def test_x_ratelimit_reset_is_a_duration_in_seconds():
+    h = TradeStationHarness()
+    h.adapter.connect()
+    h.venue._throttle = None
+    script = Script(token(), ok({"Error": "TooManyRequests", "Message": "x"}, 429, {"X-RateLimit-Reset": "120"}),
+                    ok(fixture("positions.json")))
+    a, slept = adapter_on(script)
+    a.rest.get(a._path("positions"))
+    assert slept and slept[0] == pytest.approx(60.0), "120 s asked, capped at the client's max wait"
+
+
+@pytest.mark.parametrize("price", [float("nan"), -5.0, 0.0])
+def test_a_price_that_is_not_positive_and_finite_is_refused(price):
+    h = TradeStationHarness()
+    h.adapter.connect()
+    h.adapter.place(h.request("c-1", 1, order_type="LMT", limit_price=price))
+    assert len(of_type(drain_all(h.adapter), Rejected)) == 1 and h.orders_sent() == []

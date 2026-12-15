@@ -48,7 +48,7 @@ says so. There is no `--broker tradestation` in the daily run.
 | Client id | the `OrderConfirmID` (22 characters at most): a deterministic hash of the engine's id. It is **not** returned by the order queries (see below) |
 | Account | `CashBalance` and `Equity` of the balances; positions (stocks only) with `AveragePrice`, a short is negative (the documentation says so) |
 | Executions | see below |
-| Rate limit | 60 calls a minute by default: our own ceiling, TradeStation publishes no figure (a 429 is waited out) |
+| Rate limit | 60 calls a minute by default: our own ceiling, under the documented 320 requests per 5 minutes for accounts, orders, balances and positions (a 429 is waited out; `X-RateLimit-Reset` is read as seconds) |
 
 **The order has no client id in the answer.** `OrderConfirmID` "prevents duplicates", but the
 order schema of "Get Orders" does not list it. The adapter therefore keeps the broker's
@@ -93,14 +93,22 @@ The documentation is silent on these points. Tell us:
   do, recovery after an ambiguous failure can become exact;
 - **what a repeated `OrderConfirmID` answers** (the documentation says it prevents duplicates,
   not how it answers): the adapter never relies on it;
-- the rate-limit figures of your key (`X-RateLimit-*` response headers: the adapter does not read
-  them yet) and the right ceiling for `make_client(rate_limit=...)`;
+- the quota of your key (`X-RateLimit-Limit` and `-Remaining` headers) against `make_client(rate_limit=...)`;
 - whether whole shares are the only quantity accepted (fractional orders are not written here);
 - how long the SIM keeps orders in `historicalorders` (the documentation warns that SIM history
   is shorter than live), which bounds a full sync;
 - whether `Equity` and `CashBalance` mean on a margin account what the snapshot assumes (cash and
   net liquidation value);
 - the order `Status` codes you see in practice against the table above (`FLP`, `RJC`).
+
+## Known limits (found in review)
+
+- **A restart mid-fill.** The running totals that price executions are kept in memory, not in the
+  state file. If an order fills further while the process is down, the full sync re-reports it at its
+  new cumulative quantity and the engine can count the shares already reported twice: after a restart,
+  reconcile against the account before trusting the executions of a partly filled order.
+- **An order that is no longer returned** (a day order of a previous day, or one the broker has
+  dropped) stays working until you close it: the adapter does not search older history for it.
 
 ## What it does not cover
 

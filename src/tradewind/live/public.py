@@ -128,6 +128,13 @@ def make_client(secrets: SecretSet, *, base_url: str = LIVE_URL, transport: Call
     return RestClient(base_url, auth, transport=transport, limiter=RateLimiter(*rate_limit), **kw)
 
 
+def _price(x, what: str) -> str:
+    v = float(x)
+    if not math.isfinite(v) or v <= 0:
+        raise ValueError(f"the {what} must be a positive finite number")
+    return f"{v:.10g}"
+
+
 def _num(x, what: str = "a number", default: float | None = None) -> float:
     try:
         v = float(x)
@@ -295,11 +302,11 @@ class PublicAdapter(RestBrokerAdapter):
         if otype in ("LIMIT", "STOP_LIMIT"):
             if request.limit_price is None:
                 raise ValueError(f"{request.order_type} needs a limit price")
-            body["limitPrice"] = f"{float(request.limit_price):.10g}"
+            body["limitPrice"] = _price(request.limit_price, "limit price")
         if otype in ("STOP", "STOP_LIMIT"):
             if request.stop_price is None:
                 raise ValueError(f"{request.order_type} needs a stop price")
-            body["stopPrice"] = f"{float(request.stop_price):.10g}"
+            body["stopPrice"] = _price(request.stop_price, "stop price")
         return body
 
     def translate(self, request: OrderRequest) -> dict:
@@ -346,6 +353,8 @@ class PublicAdapter(RestBrokerAdapter):
         return None if o is None else parse_order(o, request.client_id)
 
     def cancel_order(self, working: _Working) -> None:
+        if not self.armed:                      # no paper environment: nothing leaves the machine unarmed
+            raise RestError(f"cancel refused: this session is not armed ({self.guard.env_name}=1 and live=True)")
         self.rest.delete(self._path(f"order/{working.broker_id}"))                      # type: ignore[union-attr]
 
     def fetch_orders(self, working: Sequence[_Working]) -> list[VenueOrder]:

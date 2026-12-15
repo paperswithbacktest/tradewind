@@ -503,3 +503,11 @@ def test_fills_since_read_history_and_open_orders_and_ignore_foreign_ones():
     hist = next(u for m, u in h.venue.requests if "historical-orders" in u)
     q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(hist).query))
     assert q["start_time"].endswith(".000Z") and q["end_time"].endswith(".000Z") and q["account_id"] == ACCOUNT
+
+
+@pytest.mark.parametrize("price", [float("nan"), -5.0, 0.0])
+def test_a_price_that_is_not_positive_and_finite_is_refused(price):
+    h = WebullHarness()
+    h.adapter.connect()
+    h.adapter.place(h.request("c-1", 1, order_type="LMT", limit_price=price))
+    assert len(of_type(drain_all(h.adapter), Rejected)) == 1 and h.orders_sent() == []

@@ -79,8 +79,8 @@ LIVE_ENV = "TRADEWIND_TRADESTATION_LIVE"
 GUARD = ModeGuard("tradestation", (PAPER_URL,), (LIVE_URL,))
 ACCESS_SECONDS = 20 * 60                      # "Access tokens are valid for 20 minutes"
 
-#: calls a minute: our own ceiling. The rate-limiting page gives no figure ("quota settings upon
-#: creation", rolling 5-minute or 1-minute intervals); a 429 is waited out by the shared client
+#: calls a minute: our own ceiling, under the documented quotas (320 requests per 5 minutes for
+#: accounts, orders, balances and positions; ``X-RateLimit-*`` headers); a 429 is waited out
 DEFAULT_RATE = (60, 60.0)
 _HASHED = re.compile(r"tw[0-9a-f]{20}")
 _BATCH = 50                                   # "1 to 50 Order IDs can be specified" (Get Orders By Order ID)
@@ -118,6 +118,13 @@ def error_keys_transport(inner: Callable | None = None) -> Callable:
 
     def transport(method, url, headers, body, timeout):
         resp = _as_response(inner(method, url, headers, body, timeout))
+        if resp.status == 429 and not any(k.lower() == "retry-after" for k in resp.headers):
+            # "X-RateLimit-Reset: the time, in seconds, until the rate limit fully resets" (a duration, not a date)
+            reset = next((v for k, v in resp.headers.items() if k.lower() == "x-ratelimit-reset"), None)
+            try:
+                resp = HttpResponse(429, resp.text, {**dict(resp.headers), "Retry-After": f"{float(reset):g}"})
+            except (TypeError, ValueError):
+                pass
         if resp.status >= 400:
             try:
                 data = json.loads(resp.text)
@@ -137,6 +144,13 @@ def make_client(secrets: SecretSet, *, base_url: str = PAPER_URL, transport: Cal
     token), the rate limiter on, the error keys understood."""
     auth = OAuth2Auth(secrets, token_url, default_expires=ACCESS_SECONDS)
     return RestClient(base_url, auth, transport=error_keys_transport(transport), limiter=RateLimiter(*rate_limit), **kw)
+
+
+def _price(x, what: str) -> str:
+    v = float(x)
+    if not math.isfinite(v) or v <= 0:
+        raise ValueError(f"the {what} must be a positive finite number")
+    return f"{v:.10g}"
 
 
 def _num(x, what: str = "a number", default: float | None = None) -> float:
@@ -307,11 +321,11 @@ class TradeStationAdapter(RestBrokerAdapter):
         if otype in ("Limit", "StopLimit"):
             if request.limit_price is None:
                 raise ValueError(f"{request.order_type} needs a limit price")
-            body["LimitPrice"] = f"{float(request.limit_price):.10g}"
+            body["LimitPrice"] = _price(request.limit_price, "limit price")
         if otype in ("StopMarket", "StopLimit"):
             if request.stop_price is None:
                 raise ValueError(f"{request.order_type} needs a stop price")
-            body["StopPrice"] = f"{float(request.stop_price):.10g}"
+            body["StopPrice"] = _price(request.stop_price, "stop price")
         return body
 
     def send(self, request: OrderRequest, payload: dict) -> VenueOrder:
@@ -328,7 +342,12 @@ class TradeStationAdapter(RestBrokerAdapter):
         if len(placed) != 1 or placed[0].get("OrderID") in (None, ""):
             raise TradeStationFormatError("TradeStation's answer to an order has no single OrderID", 200)
         order_id = str(placed[0]["OrderID"])
-        self.remember(order_id, request.client_id)
+        try:
+            self.remember(order_id, request.client_id)
+        except OSError as exc:        # the order is placed: never report it as lost because the state file failed
+            self._queue.append(Notice(f"order {order_id} placed but the state file could not be written ({type(exc).__name__}): "
+                                      "it will not be recognised as ours after a restart", 0, request.client_id, self.now()))
+            self._client[order_id] = request.client_id
         return VenueOrder(request.client_id, order_id, request.symbol, float(request.quantity), WORKING)
 
     def _today(self) -> list[Mapping]:

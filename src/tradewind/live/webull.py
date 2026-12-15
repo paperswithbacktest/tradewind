@@ -176,6 +176,13 @@ def make_client(secrets: SecretSet, *, base_url: str = PAPER_URL, transport: Cal
                       limiter=RateLimiter(*rate_limit), **kw)
 
 
+def _price(x, what: str) -> str:
+    v = float(x)
+    if not math.isfinite(v) or v <= 0:
+        raise ValueError(f"the {what} must be a positive finite number")
+    return f"{v:.10g}"
+
+
 def _num(x, what: str = "a number", default: float | None = None) -> float:
     try:
         v = float(x)
@@ -317,11 +324,11 @@ class WebullAdapter(RestBrokerAdapter):
         if otype in ("LIMIT", "STOP_LOSS_LIMIT"):
             if request.limit_price is None:
                 raise ValueError(f"{request.order_type} needs a limit price")
-            order["limit_price"] = f"{float(request.limit_price):.10g}"
+            order["limit_price"] = _price(request.limit_price, "limit price")
         if otype in ("STOP_LOSS", "STOP_LOSS_LIMIT"):
             if request.stop_price is None:
                 raise ValueError(f"{request.order_type} needs a stop price")
-            order["stop_price"] = f"{float(request.stop_price):.10g}"
+            order["stop_price"] = _price(request.stop_price, "stop price")
         return {"account_id": self.account_id, "new_orders": [order]}
 
     def send(self, request: OrderRequest, payload: dict) -> VenueOrder:

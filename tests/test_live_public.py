@@ -488,3 +488,26 @@ def test_state_file_lets_a_restart_follow_the_open_order(tmp_path):
     assert [o.client_id for o in again.adapter.snapshot().open_orders] == ["c-1"]
     text = (tmp_path / "state.json").read_text()
     assert "SENTINEL" not in text and order_uuid("c-1") in text
+
+
+def test_unarmed_cancel_sends_nothing():
+    armed = PublicHarness()
+    armed.adapter.connect()
+    armed.adapter.place(armed.request("c-1", 10))
+    drain_all(armed.adapter)
+    h = PublicHarness(live=False, environ={})
+    h.venue = armed.venue
+    h.adapter = h.make_adapter(LIVE_URL)
+    h.adapter.connect()
+    h.adapter._working["c-1"] = __import__("tradewind.live.rest", fromlist=["_Working"])._Working("c-1", order_uuid("c-1"), "MSFT", 10.0)
+    h.adapter.cancel("c-1")
+    assert not any(m == "DELETE" for m, _ in h.venue.requests)
+    assert any("not armed" in m.message for m in h.adapter.drain() if isinstance(m, Notice))
+
+
+@pytest.mark.parametrize("price", [float("nan"), -5.0, 0.0, float("inf")])
+def test_a_price_that_is_not_positive_and_finite_is_refused(price):
+    h = PublicHarness()
+    h.adapter.connect()
+    h.adapter.place(h.request("c-1", 1, order_type="LMT", limit_price=price))
+    assert len(of_type(drain_all(h.adapter), Rejected)) == 1 and h.orders_sent() == []

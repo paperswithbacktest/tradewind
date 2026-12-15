@@ -103,6 +103,15 @@ The documentation is silent or inconsistent on these points. Tell us:
   both history and open orders);
 - the shape of `positions` when the account holds none (the page shows a bare list).
 
+## Known limits (found in review)
+
+- **A restart mid-fill.** The running totals that price executions are kept in memory, not in the
+  state file. If an order fills further while the process is down, the full sync re-reports it at its
+  new cumulative quantity and the engine can count the shares already reported twice: after a restart,
+  reconcile against the account before trusting the executions of a partly filled order.
+- **An order that is no longer returned** (a day order of a previous day, or one the broker has
+  dropped) stays working until you close it: the adapter does not search older history for it.
+
 ## What it does not cover
 
 - Options and multi-leg orders, combo orders (OTO, OCO, OTOCO), take-profit and stop-loss

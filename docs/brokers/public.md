@@ -9,8 +9,8 @@
     environment: every account on `api.public.com` is a real brokerage account.** Read the
     section on preview before you give it a key.
 
-It trades **US stocks and ETFs** through the Public API: whole shares, long positions only (the
-order API has `BUY` and `SELL`; short selling is not written here). No options, bonds, crypto,
+It trades **US stocks and ETFs** through the Public API: whole shares, long positions only (short
+selling exists at Public but is not written here). No options, bonds, crypto,
 event contracts, no streaming (the adapter polls).
 
 ## Preview by default
@@ -23,7 +23,7 @@ default** (its rule 2):
 | not both | **reads** (accounts, portfolio, orders) and **previews**: `preview(request)` sends the order to Public's *preflight* endpoint (estimated commission, order value, buying power requirement, regulatory fees: "without placing anything") and returns its answer. `place` is refused, and says why. |
 | both | places orders **for real** |
 
-Reading is allowed unarmed because it moves nothing; the key you give it can still trade, so
+Reading is allowed unarmed because it moves nothing, and an unarmed `cancel` is refused too; the key you give it can still trade, so
 keep it for this use (generate a key per tool on the API settings page, and revoke it when you
 stop). Either switch alone leaves the adapter on preview, and says so.
 
@@ -92,10 +92,14 @@ The documentation is silent or incomplete on these points. Tell us:
   reported, by the shared base, as executions missing, never invented);
 - whether the portfolio carries `cash` and `totalAccountValue` (the page's example does not);
   without them the adapter sums the `equity` entries, which assumes they partition the account;
-- the **sign of a short position's `quantity`** and whether the order API sells short at all;
+- the **sign of a short position's `quantity`**. Public's FAQ says shorting is possible from a margin account (with `openCloseIndicator` on short-sale orders); this adapter does not write it;
 - what a reused `orderId` answers, and how long a placed order takes to be readable (404);
-- whether `GTC` orders exist (only `DAY` and `GTD` are in the SDK's time-in-force enumeration);
 - the `/order/search` window (the SDK says 500 orders, 30 days): the full sync reads only that.
+
+## Known limits (found in review)
+
+- **An order the API no longer returns** (`GET /order` answers 404 for orders older than 30 days,
+  and a `GTD` order can live 90) stays working until you close it; read the portfolio's orders.
 
 ## What it does not cover
 
