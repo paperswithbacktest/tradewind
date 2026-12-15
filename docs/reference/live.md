@@ -46,6 +46,10 @@ interface may change.
 
 ::: tradewind.live.dydx
 
+::: tradewind.live.fix
+
+::: tradewind.live.fixwire
+
 ::: tradewind.live.fake
 
 ## The daily run of a meta-portfolio
