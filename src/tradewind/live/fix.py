@@ -83,8 +83,6 @@ TIF = {"DAY": "0", "GTC": "1", "OPG": "2", "GTD": "6"}
 #: OrdStatus (39) -> the reduced status; absent: a Notice and the order stays as it was
 STATUS = {"0": WORKING, "A": WORKING, "1": PARTIAL, "2": FILLED, "3": EXPIRED, "4": CANCELED, "6": WORKING,
           "8": REJECTED, "C": EXPIRED, "E": WORKING}
-SELL_SIDES = ("2", "5", "6")                  # Sell, Sell short, Sell short exempt
-BUY_SIDES = ("1",)
 
 
 class FixFormatError(RestError):
@@ -118,6 +116,9 @@ def _num(x: str | None, what: str) -> float:
 
 
 def _qty(q: float) -> str:
+    """A FIX float: plain decimal, no exponent."""
+    if not math.isfinite(q):
+        raise ValueError("a quantity or price must be finite")
     s = format(abs(q), "f")
     return s.rstrip("0").rstrip(".") if "." in s else s
 
@@ -144,7 +145,6 @@ class FixAdapter(RestBrokerAdapter):
                             self.secrets.get("password") if begin_string != "FIX.4.2" else "",
                             logon_timeout, resend_max_age=resend_max_age,
                             no_resend=frozenset() if resend_orders else frozenset({"D"}))
-        self._env = env
         self.session = FixSession(cfg, FileStore(store_path) if store_path else MemoryStore(),
                                   clock=lambda: self._clock_ns() / 1e9)
         self.account_id = account_id
@@ -179,19 +179,29 @@ class FixAdapter(RestBrokerAdapter):
         return self.secrets.scrub(text)
 
     def _apply(self, out) -> None:
-        for frame in out.send:
-            try:
-                self.transport.send(frame)
-            except (OSError, ConnectionError) as exc:
-                raise RestError(self._scrub(f"network: {type(exc).__name__}: {exc}"), 0) from None
+        """What the session produced: what was received is handled first (the session has already
+        consumed and saved the numbers: nothing would bring it again), then the answers are written."""
         for note in out.notes:
             self._events.append(Notice(self._scrub(note), 0, "", self.now()))
         for rej in out.rejected:
-            self._on_session_reject(rej)
+            self._guarded(self._on_session_reject, rej)
         for msg in out.messages:
-            self._on_message(msg)
+            self._guarded(self._on_message, msg)
+        try:
+            for frame in out.send:
+                self.transport.send(frame)
+        except (OSError, ConnectionError) as exc:
+            self._drop(self._scrub(f"sending failed: {type(exc).__name__}: {exc}"))
+            return
         if out.close:
             self._drop("the session was ended: " + (out.notes[-1] if out.notes else ""))
+
+    def _guarded(self, handler, msg) -> None:
+        try:
+            handler(msg)
+        except Exception as exc:                             # noqa: BLE001 - one bad report must not lose the batch
+            self._note(f"message {msg.msg_type} could not be read ({type(exc).__name__}: {exc}): "
+                       "check the account")
 
     def _drop(self, why: str) -> None:
         self._close_transport()
@@ -252,12 +262,15 @@ class FixAdapter(RestBrokerAdapter):
             self.session.state = "down"
             self._apply(self.session.start())
         except AdapterError as exc:
+            self._last_attempt = self._monotonic()
             self._events.append(Notice(f"reconnect refused: {exc}", 0, "", self.now()))
             return
         except (OSError, ConnectionError, RestError) as exc:
+            self._last_attempt = self._monotonic()
             self._events.append(Notice(self._scrub(f"reconnect failed: {type(exc).__name__}: {exc}"), 0, "", self.now()))
             return
         up = self._wait(lambda: self.session.state == "active", self.session.cfg.logon_timeout)
+        self._last_attempt = self._monotonic()                 # the delay runs from the end of the attempt
         if up and self._down:
             self._down = False
             self._events.append(Connection(True, "FIX session logged on again", 0, self.now()))
@@ -325,9 +338,9 @@ class FixAdapter(RestBrokerAdapter):
                  (60, utc_timestamp(now, self.session.cfg.millis)), (38, _qty(request.quantity)),
                  (40, ORD_TYPE[request.order_type])]
         if request.limit_price is not None and request.order_type in ("LMT", "STP LMT"):
-            body.append((44, repr(float(request.limit_price))))
+            body.append((44, _qty(float(request.limit_price))))
         if request.stop_price is not None and request.order_type in ("STP", "STP LMT"):
-            body.append((99, repr(float(request.stop_price))))
+            body.append((99, _qty(float(request.stop_price))))
         body.append((59, TIF[request.tif]))
         if request.tif == "GTD":
             body.append((126, utc_timestamp(int(request.good_till or 0) / 1e9, self.session.cfg.millis)))
@@ -399,7 +412,7 @@ class FixAdapter(RestBrokerAdapter):
 
     def _on_session_reject(self, msg: FixMessage) -> None:
         text = self._scrub(msg.get(58) or "")
-        ref = int(msg.get(45) or 0)
+        ref = int(msg.get(45) or 0) if (msg.get(45) or "0").isdigit() else 0
         for o in self._orders.values():
             if o.seq and o.seq == ref and not o.answered:
                 o.status, o.reason, o.answered = REJECTED, f"session Reject: {text}", True
@@ -423,6 +436,12 @@ class FixAdapter(RestBrokerAdapter):
     def _on_exec_report(self, msg: FixMessage) -> None:
         cl = msg.get(11) or ""
         o = self._orders.get(cl) or self._orders.get(self._by_cancel.get(cl, "")) or self._orders.get(msg.get(41) or "")
+        if o is None and cl in self._client:                    # placed by an earlier run (state file)
+            sign = -1.0 if (msg.get(54) or "1") in ("2", "5", "6") else 1.0
+            o = _Order(self._client[cl], cl, msg.get(55) or "", sign * _num(msg.get(38) or "0", "OrderQty"),
+                       answered=True)
+            self._orders[cl] = o
+            self._working.setdefault(o.client_id, _Working(o.client_id, msg.get(37) or cl, o.symbol, o.quantity))
         if o is None:
             self._note(f"ExecutionReport for {cl or msg.get(37)}: not one of our orders, ignored")
             return
@@ -437,8 +456,7 @@ class FixAdapter(RestBrokerAdapter):
                        f"{o.client_id} (ExecID {msg.get(17)}): reconcile with the broker, no execution is changed",
                        o.client_id)
             return
-        side = msg.get(54) or ("1" if o.quantity > 0 else "2")
-        sign = -1.0 if side in SELL_SIDES else 1.0
+        sign = -1.0 if o.quantity < 0 else 1.0                 # from the order we sent, not the echoed Side
         o.time = int(parse_utc_timestamp(msg.get(60) or "") * 1e9) or self.now()
         cum = msg.get(14)
         if cum is not None:
@@ -449,7 +467,7 @@ class FixAdapter(RestBrokerAdapter):
             if qty > 0:
                 if not msg.get(17):
                     raise FixFormatError("an execution without an ExecID", 200)
-                fill = VenueFill(o.client_id, msg.get(17) or "", o.symbol, sign * qty, _num(msg.get(31), "LastPx"),
+                fill = VenueFill(o.client_id, f"{o.cl_ord_id}:{msg.get(17)}", o.symbol, sign * qty, _num(msg.get(31), "LastPx"),
                                  0.0, o.time)
                 self._fills.append(fill)
                 self._events.append(fill)

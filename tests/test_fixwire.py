@@ -116,6 +116,30 @@ class TestEncoding:
         assert parse_utc_timestamp("garbage") == 0.0
 
 
+class TestSpecSamples:
+    """The sample messages printed on the OnixS FIX 4.4 pages (read 2026-12-15), SOH shown as ^."""
+
+    @pytest.mark.parametrize("sample, kind", [
+        (("8=FIX.4.4^9=102^35=A^49=BuySide^56=SellSide^34=1^52=20190605-11:40:30.392^98=0^108=30^141=Y"
+          "^553=Username^554=Password^10=104"), "A"),
+        ("8=FIX.4.4^9=67^35=2^49=BuySide^56=SellSide^34=4^52=20190605-17:33:31.493^7=2^16=0^10=045", "2"),
+        (("8=FIX.4.4^9=100^35=4^49=SellSide^56=BuySide^34=2^43=Y^52=20190605-17:33:31.494"
+          "^122=20190605-17:33:31.494^123=Y^36=4^10=232"), "4"),
+    ])
+    def test_the_documented_samples_decode(self, sample, kind):
+        m = decode(sample.replace("^", "\x01").encode() + b"\x01")
+        assert m.msg_type == kind
+
+    def test_a_price_has_no_exponent(self):
+        from tradewind.live.fix import _qty
+        assert _qty(0.00001) == "0.00001" and _qty(1e12) == "1000000000000" and _qty(190.50) == "190.5"
+        with pytest.raises(ValueError):
+            _qty(float("nan"))
+
+    def test_the_config_repr_hides_the_password(self):
+        assert "hunter2" not in repr(SessionConfig("FIX.4.4", "A", "B", password="hunter2", username="me"))
+
+
 class TestFramer:
     def test_pieces_and_bundles(self):
         a = encode("FIX.4.4", [(35, "0"), (34, 1)])
@@ -406,8 +430,7 @@ class TestResend:
         s.send_application("D", [(11, "o2"), (55, "AAPL")])         # 6
         out = s.receive(from_broker(s, "FIX.4.4", "2", 2, [(7, 1), (16, 6)], clock))
         r = decoded(out)
-        assert [(m.msg_type, m.seq) for m in r] == [("4", 1), ("4", 2), ("D", 5), ("D", 6)] or \
-            [(m.msg_type, m.seq) for m in r] == [("4", 1), ("D", 5), ("D", 6)]
+        assert [(m.msg_type, m.seq) for m in r] == [("4", 1), ("D", 5), ("D", 6)]
         gf = r[0]
         assert (gf.seq, gf.get(36), gf.get(123), gf.get(43)) == (1, "5", "Y", "Y")
 

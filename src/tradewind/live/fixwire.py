@@ -275,8 +275,8 @@ class SessionConfig:
     target: str = ""
     heart_bt_int: int = 30
     reset_on_logon: bool = False        # ResetSeqNumFlag(141)=Y on the Logon
-    username: str = ""
-    password: str = ""
+    username: str = field(default="", repr=False)
+    password: str = field(default="", repr=False)
     logon_timeout: float = 10.0
     slack: float | None = None          # "some reasonable transmission time" after HeartBtInt; None: max(1, 20 %)
     resend_max_age: float = 300.0       # an application message older than this is gap-filled, not resent

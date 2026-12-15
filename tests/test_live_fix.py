@@ -339,7 +339,7 @@ class TestOrders:
             m = [x for x in h.venue.received if x.msg_type == "D"][-1]
             assert (m.get(40), m.get(59)) == expect
             if typ.startswith("STP"):
-                assert m.get(99) == "9.0"
+                assert m.get(99) == "9"
             if tif == "GTD":
                 assert m.get(126) == "20261215-11:20:00"
         assert of_type(drain_all(h.adapter), Rejected) == []
@@ -471,6 +471,39 @@ class TestExecutionReports:
         (r,) = of_type(drain_all(h.adapter), Rejected)
         assert "Value is incorrect" in r.reason
         h.venue.new_order = orig
+
+    def test_the_same_exec_id_on_two_orders_gives_two_executions(self):
+        h = connected()
+        for c in ("c-1", "c-2"):
+            h.adapter.place(OrderRequest(c, "AAPL", 5, "MKT"))
+        drain_all(h.adapter)
+        for c in ("c-1", "c-2"):
+            o = h.venue.orders[client_token(c, "tw", 20)]
+            h.venue.er(o, "F", "2", [(32, "5"), (31, "9")])
+            h.venue.exec_n -= 1                                 # both reports carry the same ExecID
+        assert len(of_type(drain_all(h.adapter), Execution)) == 2
+
+    def test_a_fill_arriving_with_an_answer_that_cannot_be_sent_is_not_lost(self):
+        h = connected()
+        h.adapter.place(OrderRequest("c-1", "AAPL", 10, "MKT"))
+        drain_all(h.adapter)
+        h.venue.emit("1", [(112, "ping")])
+        h.fill("c-1", 1.0, 100.0)
+        h.wire.send = lambda data: (_ for _ in ()).throw(ConnectionError("down"))
+        out = drain_all(h.adapter)
+        assert [e.quantity for e in of_type(out, Execution)] == [10.0]
+
+    def test_a_restart_follows_the_orders_of_the_state_file(self, tmp_path):
+        path, st = str(tmp_path / "w.json"), str(tmp_path / "fix.json")
+        h = FixHarness(state_path=path, store_path=st)
+        h.adapter.connect()
+        h.adapter.place(OrderRequest("c-1", "AAPL", 10, "MKT"))
+        h.adapter.disconnect()
+        h.fill("c-1", 1.0, 100.0)
+        again = FixAdapter(h.venue.transport("paper"), sender="TW", target="BRK", state_path=path, store_path=st,
+                           environ={}, sleep=lambda s: None)
+        again.connect()
+        assert [e.quantity for e in of_type(again.drain(), Execution)] == [10.0]
 
     def test_a_malformed_report_is_an_error_not_a_guess(self):
         h = connected()

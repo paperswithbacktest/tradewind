@@ -32,7 +32,7 @@ adapter.connect()                              # Logon; refuses "live" without b
 `FIX_USERNAME` and `FIX_PASSWORD` (optional) are read from the environment and go in the
 `Logon` of FIX 4.4 and FIXT 1.1 (`Username` 553, `Password` 554). The FIX 4.2 `Logon` has no such
 field: with a password in the environment and `begin_string="FIX.4.2"` the adapter refuses to
-start rather than drop it. They are never in a `repr`, a log line or the state file, and are
+start rather than drop it. They are never in the adapter's or the session config's `repr`, a log line or the state file, and are
 scrubbed from the text a counterparty sends back.
 
 **Paper by default.** `"live"` as `environment` is refused unless the adapter is built with
@@ -50,7 +50,7 @@ there is in general no public FIX paper environment.
 | Sequence numbers | too high: ResendRequest from the expected number to infinity (`0`), the later messages are discarded until the gap is filled; too low without `PossDupFlag`: Logout with the reason and the session ends for good; too low with it: a duplicate, ignored |
 | Resend (what we serve) | application messages again with `PossDupFlag=Y` and `OrigSendingTime`; administrative messages and runs of them replaced by one gap fill (`GapFillFlag=Y`, `NewSeqNo` = the highest plus one); messages older than `resend_max_age` (300 s) gap-filled |
 | Logout | ours: wait for the confirmation, then close. Theirs: confirm, do not hang up first; with a gap, ask for the resend first |
-| Numbers kept | in memory, or in a JSON file with `store_path` (the application messages sent, **no password**) |
+| Numbers kept | in memory, or in a JSON file with `store_path` (the application messages sent, **no password**). After a restart, an `ExecutionReport` for an order of an earlier run is followed only if the adapter also has a `state_path` (it maps `ClOrdID` to the engine's id): give both |
 
 **A lost order is never resent.** If a counterparty asks for a resend that covers a
 `NewOrderSingle`, it is gap-filled (the specification lets a sender skip application messages),
@@ -76,9 +76,9 @@ snapshot has none. There is no daily run (`--broker fix`).
 
 ## What to check on a real session
 
-- **where `BodyLength` starts**: the pages read say "forward to the CheckSum field"; the adapter
-  counts from the byte after the SOH that ends field 9. A counterparty that disagrees will
-  disconnect you at the first message;
+- **BodyLength and CheckSum** decode the three sample messages printed on the FIX 4.4 pages
+  (Logon, ResendRequest, SequenceReset; `tests/test_fixwire.py`); the counterparty's own
+  reading is still to be seen;
 - the timing the specification leaves to "some reasonable transmission time" and your
   counterparty's own heartbeat, session window and reset rules (a daily `reset_on_logon=True`);
 - which tags your counterparty requires or rejects on `NewOrderSingle` (`Currency`, `ExDestination`,
