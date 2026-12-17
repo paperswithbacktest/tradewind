@@ -1,0 +1,20 @@
+{
+  "_source": "hand-written from docs.alpaca.markets, Get account (GET /v2/account), field names and example values of its 200 response; not a recording",
+  "id": "1d9eed04-be39-4e01-9b84-a48ac5bbafcf",
+  "account_number": "PALPACA_123",
+  "status": "ACTIVE",
+  "crypto_status": "ACTIVE",
+  "currency": "USD",
+  "cash": "122086.5",
+  "equity": "123346.11",
+  "portfolio_value": "123346.11",
+  "buying_power": "245432.61",
+  "long_market_value": "1259.61",
+  "short_market_value": "0",
+  "multiplier": "2",
+  "shorting_enabled": true,
+  "trading_blocked": false,
+  "account_blocked": false,
+  "trade_suspended_by_user": false,
+  "transfers_blocked": false
+}

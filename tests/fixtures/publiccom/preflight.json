@@ -1,0 +1,16 @@
+{
+ "_source": "hand-written from public.com/api/docs/templates/place-equity-order (Run preflight check) (read 2026-12-15). Not a recording",
+ "instrument": {
+  "symbol": "AAPL",
+  "type": "EQUITY"
+ },
+ "estimatedCommission": "0.00",
+ "orderValue": "150.25",
+ "estimatedQuantity": "1",
+ "estimatedCost": "150.25",
+ "buyingPowerRequirement": "150.25",
+ "regulatoryFees": {
+  "secFee": "0.00",
+  "tafFee": "0.00"
+ }
+}

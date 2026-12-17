@@ -1,0 +1,2 @@
+{"_source": "hand-written from docs.cdp.coinbase.com, Create Order (POST /api/v3/brokerage/orders): success, success_response {order_id, product_id, side, client_order_id}. Not a recording",
+ "success": true, "success_response": {"order_id": "11111-00000-000000", "product_id": "BTC-USD", "side": "BUY", "client_order_id": "c-1"}}

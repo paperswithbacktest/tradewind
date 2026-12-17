@@ -1,0 +1,2 @@
+{"_source": "hand-written from developer.tastytrade.com, Error handling: the error envelope {error: {code, message, errors[]}}; 422 for a failed preflight. Not a recording",
+ "error": {"code": "preflight_check_failure", "message": "One or more preflight checks failed", "errors": [{"code": "insufficient_buying_power", "message": "Insufficient buying power"}]}}

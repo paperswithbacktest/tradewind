@@ -1,0 +1,2 @@
+{"_source": "hand-written from docs.tradier.com, getting started (authentication errors): the fault envelope of a 401; not a recording",
+ "fault": {"faultstring": "Invalid Access Token", "detail": {"errorcode": "oauth.v2.InvalidAccessToken"}}}

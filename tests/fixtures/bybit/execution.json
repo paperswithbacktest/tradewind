@@ -1,0 +1,3 @@
+{"_source": "hand-written from bybit-exchange.github.io/docs/v5/order/execution: execId, orderId, orderLinkId, symbol, side, execPrice, execQty, execFee, feeCurrency, execTime, execType, isMaker. Not a recording",
+ "execId": "2100000000007764263", "orderId": "1321003749386327552", "orderLinkId": "c-1", "symbol": "BTCUSDT", "side": "Buy", "execPrice": "50000",
+ "execQty": "0.1", "execFee": "0.0001", "feeCurrency": "BTC", "execTime": "1765470001000", "execType": "Trade", "isMaker": false}

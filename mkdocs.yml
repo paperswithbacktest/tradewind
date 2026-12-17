@@ -126,6 +126,18 @@ nav:
       - Meta-portfolio, daily (paper): live-paper.md
       - One strategy on Kraken (crypto): live-kraken.md
       - Meta-portfolio, daily, on Kraken: live-kraken-daily.md
+      - Other brokers (plan, Alpaca paper): brokers.md
+      - Tradier (sandbox): brokers/tradier.md
+      - Binance spot (testnet): brokers/binance.md
+      - Coinbase Advanced Trade (spot): brokers/coinbase.md
+      - Bybit spot (testnet): brokers/bybit.md
+      - Tastytrade (sandbox): brokers/tastytrade.md
+      - Bitfinex (paper sub-account): brokers/bitfinex.md
+      - dYdX v4 (testnet, your signer): brokers/dydx.md
+      - TradeStation (SIM): brokers/tradestation.md
+      - Webull (test environment): brokers/webull.md
+      - Public (no paper, preview only): brokers/public.md
+      - FIX, generic (your transport): brokers/fix.md
       - Keeping IB Gateway running: keeping-ib-gateway-running.md
   - Analyzers: analyzers.md
   - Plots and tear sheets: plots.md

@@ -1,0 +1,8 @@
+{
+ "_source": "hand-written from developer.webull.com (read 2026-12-15), reference/common-order-place, the 200 example fields. Not a recording",
+ "body": {
+  "client_order_id": "0KGOHL4PR2SLC0DKIND4TI0002",
+  "combo_order_id": "0KGOHL4PR2SLC0DKIND4TI0002",
+  "order_id": "80HG7CPSFDPCAL3TP66LKBAS69"
+ }
+}

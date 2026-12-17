@@ -1,0 +1,5 @@
+{"_source": "hand-written from developer.tastytrade.com, the orders OpenAPI file (order fields id, status, external-identifier, order-type, time-in-force, price, price-effect, size, underlying-symbol, received-at, updated-at, reject-reason, legs[] {action, instrument-type, quantity, remaining-quantity, symbol, fills[] {fill-id, ext-exec-id, fill-price, filled-at, quantity, destination-venue}}) and Order Lifecycle (statuses). Not a recording",
+ "id": 4567, "account-number": "5WX01234", "status": "Routed", "external-identifier": "c-1", "order-type": "Limit", "time-in-force": "Day",
+ "price": "175.25", "price-effect": "Debit", "size": "100", "underlying-symbol": "AAPL", "underlying-instrument-type": "Equity",
+ "received-at": "2026-12-11T14:30:00.000+00:00", "updated-at": "2026-12-11T14:30:00.100+00:00", "cancellable": true, "editable": true,
+ "legs": [{"instrument-type": "Equity", "symbol": "AAPL", "quantity": 100, "remaining-quantity": 100, "action": "Buy to Open", "fills": []}]}

@@ -1,0 +1,7 @@
+{
+ "_source": "hand-written from developer.webull.com (read 2026-12-15), trade-api/faq, question 16: HTTP 417 OPENAPI_PARAM_ERR, message Order not present.. Not a recording",
+ "body": {
+  "error_code": "OPENAPI_PARAM_ERR",
+  "message": "Order not present."
+ }
+}

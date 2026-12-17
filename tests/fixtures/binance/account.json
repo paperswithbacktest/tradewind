@@ -1,0 +1,9 @@
+{"_source": "hand-written from the Binance Spot API docs, Account information (GET /api/v3/account): field names and shapes of its 200 response; not a recording",
+ "makerCommission": 15, "takerCommission": 15, "buyerCommission": 0, "sellerCommission": 0, "canTrade": true, "canWithdraw": true,
+ "canDeposit": true, "updateTime": 1765470000000, "accountType": "SPOT",
+ "balances": [
+  {"asset": "USDT", "free": "10000.00000000", "locked": "0.00000000"},
+  {"asset": "BTC", "free": "0.50000000", "locked": "0.10000000"},
+  {"asset": "ETH", "free": "0.00000000", "locked": "0.00000000"},
+  {"asset": "LDOGE", "free": "12.00000000", "locked": "0.00000000"}],
+ "permissions": ["SPOT"]}

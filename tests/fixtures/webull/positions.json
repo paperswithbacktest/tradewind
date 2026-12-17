@@ -1,0 +1,16 @@
+{
+ "_source": "hand-written from developer.webull.com (read 2026-12-15), reference/account-position, the 200 example fields (instrument_type EQUITY: the page's example says OPTION). Not a recording",
+ "body": [
+  {
+   "position_id": "N4I4SIM8TJF38KN2TAA0QVVNE9",
+   "currency": "USD",
+   "quantity": "1",
+   "symbol": "AAPL",
+   "option_strategy": "SINGLE",
+   "instrument_type": "EQUITY",
+   "last_price": "10.0",
+   "cost_price": "11.12",
+   "unrealized_profit_loss": "0.08"
+  }
+ ]
+}

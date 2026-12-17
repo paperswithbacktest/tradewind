@@ -1,0 +1,3 @@
+{"_source": "hand-written from docs.cdp.coinbase.com, Get Product (GET /api/v3/brokerage/products/{product_id}): price, base_increment, quote_increment, base_min_size, base_currency_id, quote_currency_id, status, trading_disabled, is_disabled, cancel_only, limit_only. Not a recording",
+ "product_id": "BTC-USD", "price": "50000.00", "base_increment": "0.00000001", "quote_increment": "0.01", "base_min_size": "0.00001",
+ "base_currency_id": "BTC", "quote_currency_id": "USD", "status": "online", "trading_disabled": false, "is_disabled": false, "cancel_only": false, "limit_only": false}

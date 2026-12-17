@@ -1,0 +1,4 @@
+{"_source": "hand-written from bybit-exchange.github.io/docs/v5/market/instrument (category=spot): symbol, baseCoin, quoteCoin, status Trading, lotSizeFilter {basePrecision, quotePrecision, minOrderAmt}, priceFilter.tickSize. Not a recording",
+ "retCode": 0, "retMsg": "OK", "result": {"category": "spot", "list": [{"symbol": "BTCUSDT", "baseCoin": "BTC", "quoteCoin": "USDT", "status": "Trading",
+  "lotSizeFilter": {"basePrecision": "0.000001", "quotePrecision": "0.00000001", "minOrderAmt": "5", "maxLimitOrderQty": "200"},
+  "priceFilter": {"tickSize": "0.01"}}]}, "retExtInfo": {}, "time": 1765470000000}

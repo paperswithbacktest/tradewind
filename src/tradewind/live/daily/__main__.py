@@ -8,6 +8,9 @@
     python -m tradewind.live.daily --meta meta.yaml --dir /tmp/sim --broker sim --send
     python -m tradewind.live.daily --meta meta.yaml --dir /tmp/replay --broker sim --replay 20
 
+    # an Alpaca paper account (experimental, paper only; key in ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY)
+    python -m tradewind.live.daily --meta meta.yaml --dir ~/pwb-alpaca --broker alpaca --propose   # paper, experimental
+
     # the PWB price datasets are monthly: complete them up to the last close (IB first, on a
     # read-only connection of its own; the PWB data API for the rest: pwb_source.py)
     python -m tradewind.live.daily --meta meta.yaml --dir ~/pwb-paper --broker ibkr --propose \
@@ -26,6 +29,7 @@ import argparse
 import os
 import sys
 
+from .alpaca_account import AlpacaAccount
 from .borrow import SOURCES as BORROW_SOURCES
 from .borrow import borrow_source
 from .brokers import IBPaperAccount, KrakenAccount, SimAccount
@@ -39,7 +43,7 @@ def parser() -> argparse.ArgumentParser:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--meta", required=True, help="the meta-portfolio (YAML, JSON or CSV)")
     p.add_argument("--dir", default="paper", help="state, proposals and journal (default ./paper)")
-    p.add_argument("--broker", choices=["sim", "ibkr", "kraken"], default="sim")
+    p.add_argument("--broker", choices=["sim", "ibkr", "kraken", "alpaca"], default="sim")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--propose", action="store_true", help="write the proposal only (the default)")
     mode.add_argument("--send", action="store_true", help="place the orders (market-on-open)")
@@ -105,6 +109,14 @@ def parser() -> argparse.ArgumentParser:
     k.add_argument("--kraken-max-order", type=float, default=None, metavar="USD",
                    help="refuse any order whose notional exceeds this (USD)")
     k.add_argument("--kraken-taker-fee", type=float, default=0.004, help="taker fee for the checks (0.004)")
+    al = p.add_argument_group("Alpaca paper account (experimental; key in ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY; "
+                              "paper only: there is no live option)")
+    al.add_argument("--alpaca-allowed", default=None, metavar="SYMBOLS",
+                    help="comma-separated whitelist of the books' symbols; others are refused")
+    al.add_argument("--alpaca-max-order", type=float, default=None, metavar="USD",
+                    help="refuse any order whose notional exceeds this (USD)")
+    al.add_argument("--alpaca-crypto", default=None, metavar="SYMBOLS",
+                    help="the books' symbols that are crypto (BTC,ETH): traded as BTC/USD, market GTC")
     s = p.add_argument_group("simulated account")
     s.add_argument("--sim-cash", type=float, default=110_000.0, help="in the account's currency")
     s.add_argument("--sim-currency", default=None,
@@ -144,6 +156,16 @@ def make_account(args, directory: str, send: bool):
         return KrakenAccount(quote=args.kraken_quote, send=send, live=args.kraken_live, allowed=allowed,
                              max_order_notional=args.kraken_max_order, taker_fee=args.kraken_taker_fee,
                              base_fx=args.base_fx_rate)
+    if args.broker == "alpaca":
+        def split(v):
+            return [x.strip() for x in v.split(",") if x.strip()] if v else None
+
+        # an allow-list that was given but is empty (an unset shell variable) refuses everything:
+        # it never turns into "no list"
+        allowed = None if args.alpaca_allowed is None else (split(args.alpaca_allowed) or [])
+        return AlpacaAccount(send=send, allowed=allowed, max_order_notional=args.alpaca_max_order,
+                             crypto=split(args.alpaca_crypto),
+                             state_path=os.path.join(directory, "alpaca_state.json"))
     if args.broker == "ibkr":
         return IBPaperAccount(args.host, args.port, args.client_id, account=args.account, send=send,
                               base_fx=args.base_fx_rate, journal=os.path.join(directory, "ib_orders.jsonl"))
@@ -163,7 +185,7 @@ def main(argv=None) -> int:
     except (RuntimeError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 2
-    if args.broker in ("ibkr", "kraken") and args.replay:
+    if args.broker in ("ibkr", "kraken", "alpaca") and args.replay:
         print("--replay runs on the simulated account only", file=sys.stderr)
         return 2
     account = make_account(args, directory, args.send)

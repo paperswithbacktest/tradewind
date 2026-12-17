@@ -1,0 +1,7 @@
+{"_source": "hand-written from docs.cdp.coinbase.com, List Accounts (GET /api/v3/brokerage/accounts): fields uuid, name, currency, available_balance, hold, active, type; has_next, cursor, size. Not a recording",
+ "accounts": [
+  {"uuid": "8bfc20d7-f7c6-4422-bf07-8243ca4169fe", "name": "USD Wallet", "currency": "USD", "available_balance": {"value": "10000.00", "currency": "USD"}, "hold": {"value": "0", "currency": "USD"}, "active": true, "type": "ACCOUNT_TYPE_FIAT"},
+  {"uuid": "2a8f2b0e-1f9a-4c55-9a07-2f0c1d1d2e01", "name": "BTC Wallet", "currency": "BTC", "available_balance": {"value": "0.5", "currency": "BTC"}, "hold": {"value": "0.1", "currency": "BTC"}, "active": true, "type": "ACCOUNT_TYPE_CRYPTO"},
+  {"uuid": "6c1b5c2e-4a1e-4c8e-8f7e-0d9b8a6e3c02", "name": "XYZ Wallet", "currency": "XYZ", "available_balance": {"value": "3", "currency": "XYZ"}, "hold": {"value": "0", "currency": "XYZ"}, "active": true, "type": "ACCOUNT_TYPE_CRYPTO"}
+ ],
+ "has_next": false, "cursor": "", "size": 3}

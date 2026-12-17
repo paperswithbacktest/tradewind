@@ -1,0 +1,6 @@
+{"_source": "hand-written from bybit-exchange.github.io/docs/v5/account/wallet-balance: list[].totalEquity, coin[] {coin, walletBalance, equity, usdValue, locked}. Not a recording",
+ "retCode": 0, "retMsg": "OK", "result": {"list": [{"accountType": "UNIFIED", "totalEquity": "40000", "totalWalletBalance": "40000",
+  "coin": [{"coin": "USDT", "walletBalance": "10000", "equity": "10000", "usdValue": "10000", "locked": "0"},
+           {"coin": "BTC", "walletBalance": "0.6", "equity": "0.6", "usdValue": "30000", "locked": "0.1"},
+           {"coin": "XYZ", "walletBalance": "3", "equity": "3", "usdValue": "0", "locked": "0"}]}]},
+ "retExtInfo": {}, "time": 1765470000000}

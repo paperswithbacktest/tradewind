@@ -1,0 +1,2 @@
+{"_source": "hand-written from docs.tradier.com, rate limiting: an excess answers HTTP 400 with Quota Violation in the body; not a recording",
+ "fault": {"faultstring": "Quota Violation", "detail": {"errorcode": "policies.ratelimit.QuotaViolation"}}}

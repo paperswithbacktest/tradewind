@@ -1,0 +1,13 @@
+{
+ "_source": "hand-written from developer.webull.com (read 2026-12-15), reference/account-list, the 200 example fields. Not a recording",
+ "body": [
+  {
+   "user_id": "1010046954",
+   "account_id": "LOJOQITOD49R6G9BPQM489CISA",
+   "account_number": "10010048",
+   "account_type": "CASH",
+   "account_label": "Individual Cash",
+   "account_class": "INDIVIDUAL_CASH"
+  }
+ ]
+}

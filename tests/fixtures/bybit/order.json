@@ -1,0 +1,4 @@
+{"_source": "hand-written from bybit-exchange.github.io/docs/v5/order/open-order: orderId, orderLinkId, symbol, side, orderType, price, qty, orderStatus, cumExecQty, avgPrice, cumExecFee, createdTime, updatedTime, rejectReason, timeInForce. Not a recording",
+ "orderId": "1321003749386327552", "orderLinkId": "c-1", "symbol": "BTCUSDT", "side": "Buy", "orderType": "Limit", "price": "50000", "qty": "0.1",
+ "orderStatus": "New", "cumExecQty": "0", "avgPrice": "", "cumExecFee": "0", "createdTime": "1765470000000", "updatedTime": "1765470000000",
+ "rejectReason": "EC_NoError", "cancelType": "UNKNOWN", "timeInForce": "GTC", "marketUnit": ""}

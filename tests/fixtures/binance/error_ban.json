@@ -1,0 +1,2 @@
+{"_source": "hand-written from the Binance Spot API docs, General info (HTTP 418: the IP has been auto-banned for continuing to send requests after a 429); not a recording",
+ "code": -1003, "msg": "Way too many requests; IP banned until 1765473600000. Please use the websocket for live updates to avoid bans."}

@@ -1,0 +1,17 @@
+{
+ "_source": "hand-written from public.com/api/docs/templates/place-equity-order (Check order status; status NEW and filledQuantity 0 for an open order; the trades list of a filled order is from the SDK's OrderV2 and Trade models) (read 2026-12-15). Not a recording",
+ "orderId": "550e8400-e29b-41d4-a716-446655440000",
+ "instrument": {
+  "symbol": "AAPL",
+  "type": "EQUITY"
+ },
+ "createdAt": "2024-01-15T16:00:00Z",
+ "type": "MARKET",
+ "side": "BUY",
+ "status": "NEW",
+ "quantity": "1",
+ "filledQuantity": "0",
+ "expiration": {
+  "timeInForce": "DAY"
+ }
+}

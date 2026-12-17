@@ -41,13 +41,13 @@ __all__ = ["feed_closes", "tearsheet", "to_alphalens", "to_pyfolio"]
 # released fix.
 _KNOWN_UPSTREAM_DEFECTS = (
     ("pyfolio-reloaded", (0, 10, 3),
-     "the bootstrap alpha and beta pair returns and benchmark by position, not by date "
-     "(issue 122), and the rolling beta uses one observation too many (issue 121)"),
+     ("the bootstrap alpha and beta pair returns and benchmark by position, not by date "
+      "(issue 122), and the rolling beta uses one observation too many (issue 121)")),
     ("empyrical-reloaded", (0, 7, 3),
      "gpd_risk_estimates returns tail risk several times too large (issue 142)"),
     ("alphalens-reloaded", (0, 5, 1),
-     "performance.factor_weights(equal_weight=True) can turn a dollar-neutral portfolio "
-     "fully long or short (issue 77)"),
+     ("performance.factor_weights(equal_weight=True) can turn a dollar-neutral portfolio "
+      "fully long or short (issue 77)")),
 )
 _warned: set[str] = set()
 
