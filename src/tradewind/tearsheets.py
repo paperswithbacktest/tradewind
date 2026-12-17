@@ -12,16 +12,73 @@ functions take, then calls them.
 * :func:`tearsheet` draws pyfolio's simple or full tear sheet from them.
 * :func:`to_alphalens` turns a factor (a dates × assets table) and prices (a table, or the
   closes of a run's feeds) into alphalens' factor data.
+
+Known upstream defects (reported to the maintainers, with reproducing scripts; check their
+release notes before relying on the figures): pyfolio-reloaded <= 0.10.3 pairs returns and
+benchmark by position, not by date, in the bootstrap alpha and beta (issue 122), and its
+rolling beta uses one observation too many (issue 121); empyrical-reloaded <= 0.7.3
+``gpd_risk_estimates`` returns tail risk several times too large (issue 142);
+alphalens-reloaded <= 0.5.1 ``performance.factor_weights(equal_weight=True)`` can turn a
+dollar-neutral portfolio fully long or short (issue 77). The tear sheets and the factor
+data of this module do not feed any figure of tradewind or of Papers With Backtest; a
+``UserWarning`` is raised once per process when an affected version is installed.
 """
 
 from __future__ import annotations
 
+import warnings
+from importlib import metadata
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 __all__ = ["feed_closes", "tearsheet", "to_alphalens", "to_pyfolio"]
+
+
+# (distribution, last affected version, what is wrong upstream). The fixes are merged upstream
+# and not all released yet: drop an entry once the pin of the ``tearsheets`` extra needs the
+# released fix.
+_KNOWN_UPSTREAM_DEFECTS = (
+    ("pyfolio-reloaded", (0, 10, 3),
+     ("the bootstrap alpha and beta pair returns and benchmark by position, not by date "
+      "(issue 122), and the rolling beta uses one observation too many (issue 121)")),
+    ("empyrical-reloaded", (0, 7, 3),
+     "gpd_risk_estimates returns tail risk several times too large (issue 142)"),
+    ("alphalens-reloaded", (0, 5, 1),
+     ("performance.factor_weights(equal_weight=True) can turn a dollar-neutral portfolio "
+      "fully long or short (issue 77)")),
+)
+_warned: set[str] = set()
+
+
+def _version_tuple(text: str) -> tuple[int, ...]:
+    parts = []
+    for piece in text.split("."):
+        if not piece.isdigit():     # "post1", "dev0", "rc1": the numeric release stops here
+            break
+        parts.append(int(piece))
+    return tuple(parts)
+
+
+def _warn_known_defects(*distributions: str) -> None:
+    """One ``UserWarning`` per process and distribution when the installed version is one
+    with a known, reported upstream defect (see the module docstring)."""
+    for name, last_bad, what in _KNOWN_UPSTREAM_DEFECTS:
+        if name not in distributions or name in _warned:
+            continue
+        try:
+            installed = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            continue
+        if _version_tuple(installed) <= last_bad:
+            _warned.add(name)
+            warnings.warn(
+                f"{name} {installed}: {what}; fixed upstream, check the release notes. "
+                "Do not read the affected figures at face value.",
+                UserWarning,
+                stacklevel=3,
+            )
 
 
 def _require(module: str) -> Any:
@@ -80,6 +137,7 @@ def tearsheet(source: Any, kind: str = "simple", benchmark: Any = None, **kwargs
     if kind not in ("simple", "full"):
         raise ValueError("kind: 'simple' or 'full'")
     pyfolio = _require("pyfolio")
+    _warn_known_defects("pyfolio-reloaded", "empyrical-reloaded")
     import matplotlib.pyplot as plt
 
     from .plots import _performance
@@ -125,6 +183,7 @@ def to_alphalens(factor: Any, prices: Any, tz: str | None = "UTC", **kwargs: Any
     :func:`feed_closes`). Both are localised to ``tz``. Keyword arguments go to alphalens
     (``quantiles``, ``periods``, ``max_loss``...)."""
     utils = _require("alphalens.utils")
+    _warn_known_defects("alphalens-reloaded")
     if not isinstance(prices, pd.DataFrame):
         prices = feed_closes(prices)
     if isinstance(factor, pd.DataFrame):

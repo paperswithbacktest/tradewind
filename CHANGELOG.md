@@ -123,6 +123,16 @@ unchanged.
   adapter and, on request, Bloomberg EMSX, Trading Technologies, Wolverine, Clear Street, SS&C
   Eze): API, authentication, asset classes, paper environment, effort, risk, order of work.
 
+### Changed
+
+- `tradewind.tearsheets`: a one-time `UserWarning` when an installed tear-sheet library has a known,
+  reported upstream defect: pyfolio-reloaded <= 0.10.3 (bootstrap alpha and beta pair returns and
+  benchmark by position, not by date; rolling beta uses one observation too many),
+  empyrical-reloaded <= 0.7.3 (`gpd_risk_estimates` tail risk several times too large),
+  alphalens-reloaded <= 0.5.1 (`factor_weights(equal_weight=True)` can turn a dollar-neutral
+  portfolio fully long or short). Fixes are merged upstream and not all released. These libraries
+  only draw the optional tear sheets; no figure of tradewind itself depends on them.
+
 ### Order safety (adversarial review of the 0.2.0 draft)
 
 - The default transport no longer follows redirects (the key and secret headers would have
