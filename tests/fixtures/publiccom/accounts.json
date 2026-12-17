@@ -1,0 +1,12 @@
+{
+ "_source": "hand-written from public.com/api/docs/quickstart (the accountId value is ours) and /templates/place-equity-order (read 2026-12-15). Not a recording",
+ "accounts": [
+  {
+   "accountId": "5OX12345",
+   "accountType": "BROKERAGE",
+   "optionsLevel": "LEVEL_2",
+   "brokerageAccountType": "MARGIN",
+   "tradePermissions": "BUY_AND_SELL"
+  }
+ ]
+}

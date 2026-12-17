@@ -1,0 +1,9 @@
+{
+ "_source": "hand-written from the OpenAPI 3.0.3 specification published at api.tradestation.com/docs/specification/ (read 2026-12-15), Place Order, the 200 shape (Orders[].Message, OrderID), one order of the example. Not a recording",
+ "Orders": [
+  {
+   "Message": "Sent order: Buy 10 MSFT @ Market",
+   "OrderID": "286179829"
+  }
+ ]
+}

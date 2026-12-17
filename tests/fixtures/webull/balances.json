@@ -1,0 +1,20 @@
+{
+ "_source": "hand-written from developer.webull.com (read 2026-12-15), reference/account-balance, the 200 example fields. Not a recording",
+ "body": {
+  "total_asset_currency": "USD",
+  "total_cash_balance": "485705.0",
+  "total_market_value": "995705.0",
+  "total_unrealized_profit_loss": "227689.0",
+  "total_net_liquidation_value": "727687.04",
+  "total_day_profit_loss": "11798.6",
+  "account_currency_assets": [
+   {
+    "currency": "USD",
+    "cash_balance": "485705.95",
+    "market_value": "0.0",
+    "unrealized_profit_loss": "227689",
+    "buying_power": "484551"
+   }
+  ]
+ }
+}

@@ -1,0 +1,41 @@
+{
+ "_source": "hand-written from public.com/api/docs/templates/place-equity-order (Verify your position); the equity list and orders are from the SDK's Portfolio model (github.com/PublicDotCom/publicdotcom-py, models/portfolio.py) (read 2026-12-15). Not a recording",
+ "accountId": "5OX12345",
+ "accountType": "BROKERAGE",
+ "buyingPower": {
+  "cashOnlyBuyingPower": "4849.77",
+  "buyingPower": "9849.77",
+  "optionsBuyingPower": "9849.77"
+ },
+ "equity": [
+  {
+   "type": "CASH",
+   "value": "4849.77",
+   "percentageOfPortfolio": "97.00"
+  },
+  {
+   "type": "STOCK",
+   "value": "150.25",
+   "percentageOfPortfolio": "3.00"
+  }
+ ],
+ "positions": [
+  {
+   "instrument": {
+    "symbol": "AAPL",
+    "name": "Apple Inc.",
+    "type": "EQUITY"
+   },
+   "quantity": "1.0",
+   "currentValue": "150.25",
+   "percentOfPortfolio": "1.50",
+   "costBasis": {
+    "totalCost": "150.23",
+    "unitCost": "150.23",
+    "gainValue": "0.02",
+    "gainPercentage": "0.01"
+   }
+  }
+ ],
+ "orders": []
+}

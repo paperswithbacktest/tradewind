@@ -1,0 +1,36 @@
+{
+ "_source": "hand-written from the OpenAPI 3.0.3 specification published at api.tradestation.com/docs/specification/ (read 2026-12-15), Get Positions, the 200 example. Not a recording",
+ "Positions": [
+  {
+   "AccountID": "123456782",
+   "AveragePrice": "216.68",
+   "AssetType": "STOCK",
+   "Last": "216.63",
+   "Bid": "216.62",
+   "Ask": "216.64",
+   "ConversionRate": "1",
+   "DayTradeRequirement": "0",
+   "InitialRequirement": "0",
+   "MaintenanceMargin": "0",
+   "PositionID": "64630792",
+   "LongShort": "Long",
+   "Quantity": "10",
+   "Symbol": "MSFT",
+   "Timestamp": "2020-11-16T16:53:37Z",
+   "TodaysProfitLoss": "-0.5",
+   "TotalCost": "2166.8",
+   "MarketValue": "2166.3",
+   "MarkToMarketPrice": "216.68",
+   "UnrealizedProfitLoss": "-0.5",
+   "UnrealizedProfitLossPercent": "-0.023",
+   "UnrealizedProfitLossQty": "-0.05"
+  }
+ ],
+ "Errors": [
+  {
+   "AccountID": "123456782C",
+   "Error": "Forbidden",
+   "Message": "Request not supported for account type."
+  }
+ ]
+}

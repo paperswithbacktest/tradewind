@@ -1,0 +1,31 @@
+{
+ "_source": "hand-written from the OpenAPI 3.0.3 specification published at api.tradestation.com/docs/specification/ (read 2026-12-15), Get Orders, the filled MSFT order of the 200 example. Not a recording",
+ "Order": {
+  "AccountID": "123456782",
+  "CommissionFee": "0",
+  "ClosedDateTime": "2020-11-16T16:53:37Z",
+  "Currency": "USD",
+  "Duration": "GTC",
+  "FilledPrice": "216.68",
+  "GoodTillDate": "2021-02-14T00:00:00Z",
+  "Legs": [
+   {
+    "OpenOrClose": "Open",
+    "QuantityOrdered": "10",
+    "ExecQuantity": "10",
+    "QuantityRemaining": "0",
+    "BuyOrSell": "Buy",
+    "Symbol": "MSFT",
+    "AssetType": "STOCK"
+   }
+  ],
+  "OrderID": "123456789",
+  "OpenedDateTime": "2020-11-16T16:53:37Z",
+  "OrderType": "Market",
+  "PriceUsedForBuyingPower": "216.66",
+  "Routing": "Intelligent",
+  "Status": "FLL",
+  "StatusDescription": "Filled",
+  "UnbundledRouteFee": "0"
+ }
+}

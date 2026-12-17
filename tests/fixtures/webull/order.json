@@ -1,0 +1,26 @@
+{
+ "_source": "hand-written from developer.webull.com (read 2026-12-15), reference/order-detail, the 200 example fields (filled_quantity 0: the order is open). Not a recording",
+ "body": {
+  "client_order_id": "THI82O5JB7MQ2K76LL5FSDS2CB",
+  "combo_order_id": "OBJOAD3OV65I6UDLO1N70GOO78",
+  "combo_type": "NORMAL",
+  "orders": [
+   {
+    "client_order_id": "THI82O5JB7MQ2K76LL5FSDS2CB",
+    "order_id": "0352U72LQI6DT0KF41GK000000",
+    "symbol": "AAPL",
+    "side": "BUY",
+    "status": "SUBMITTED",
+    "order_type": "MARKET",
+    "instrument_type": "EQUITY",
+    "support_trading_session": "CORE",
+    "entrust_type": "QTY",
+    "time_in_force": "DAY",
+    "total_quantity": "1",
+    "filled_quantity": "0",
+    "place_time": "1726745361658",
+    "place_time_at": "2025-11-11T05:44:35.385Z"
+   }
+  ]
+ }
+}
