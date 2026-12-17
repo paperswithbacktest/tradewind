@@ -3,10 +3,18 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
-## 0.2.0
+## 0.2.0 (2026-12-17)
 
 Live trading opens to other brokers. Backtests are unchanged; Interactive Brokers and Kraken are
 unchanged.
+
+**Honest label: adapters tested on fixtures only; no live broker session.** Interactive Brokers
+(paper, daily) is the only broker proven in real. Every adapter added here (Alpaca, Tradier,
+Binance spot, Coinbase Advanced Trade, Bybit V5, Tastytrade, Bitfinex, dYdX v4, TradeStation,
+Webull, Public, generic FIX) is written from the broker's public documentation and tested on
+hand-written answers; none has been run against a real or sandbox account (sandbox keys were not
+provided). A session on Alpaca paper comes first when keys exist. Charles Schwab is not
+implemented: its specification is public only to a logged-in developer account.
 
 ### Added
 
