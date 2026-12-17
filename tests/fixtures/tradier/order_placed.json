@@ -1,0 +1,2 @@
+{"_source": "hand-written from docs.tradier.com, Place an Order (POST /v1/accounts/{id}/orders): the 200 response; not a recording",
+ "order": {"id": 257459, "status": "ok", "partner_id": "3a8bd0a4-0000-0000-0000-000000000000"}}

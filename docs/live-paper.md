@@ -6,7 +6,8 @@
     account whose id does not start with `DU`. Nothing is sent without `--send`.
 
 A crypto meta-portfolio on Kraken runs with the same runner: see
-[the daily run on Kraken](live-kraken-daily.md).
+[the daily run on Kraken](live-kraken-daily.md). An Alpaca **paper** account too (`--broker alpaca`,
+experimental, never validated against the real broker): see [other brokers](brokers.md).
 
 [Live trading (IB)](live-trading.md) runs **one** strategy bar by bar. This page runs a
 **meta-portfolio**, several strategies at given weights in one account, once a day after

@@ -1,0 +1,24 @@
+{
+  "_source": "hand-written from docs.alpaca.markets, WebSocket Streaming (trade_updates): the fill example's shape, with the documented fields event, execution_id, order, position_qty, price, qty, timestamp",
+  "stream": "trade_updates",
+  "data": {
+    "event": "fill",
+    "execution_id": "2f63ea93-423d-4169-b3f6-3fdafc10c418",
+    "order": {
+      "id": "61e69015-8549-4bfd-b9c3-01e75843f47d",
+      "client_order_id": "tw-test-0001",
+      "symbol": "AAPL",
+      "side": "buy",
+      "type": "market",
+      "qty": "10",
+      "status": "filled",
+      "filled_qty": "10",
+      "filled_avg_price": "101.56",
+      "updated_at": "2026-12-11T14:30:01.5Z"
+    },
+    "position_qty": "10",
+    "price": "101.6",
+    "qty": "6",
+    "timestamp": "2026-12-11T14:30:01.000000000Z"
+  }
+}

@@ -1,0 +1,6 @@
+{"_source": "hand-written from docs.tradier.com, Get Balances (GET /v1/accounts/{id}/balances): the field names of a margin account; not a recording",
+ "balances": {"option_short_value": 0, "total_equity": 100420.5, "account_number": "VA00000001", "account_type": "margin",
+  "close_pl": 0, "current_requirement": 0, "equity": 0, "long_market_value": 1420.5, "market_value": 1420.5, "open_pl": 20.5,
+  "option_long_value": 0, "option_requirement": 0, "pending_orders_count": 0, "short_market_value": 0, "stock_long_value": 1420.5,
+  "total_cash": 99000, "uncleared_funds": 0, "pending_cash": 0,
+  "margin": {"fed_call": 0, "maintenance_call": 0, "option_buying_power": 99000, "stock_buying_power": 198000, "stock_short_value": 0, "sweep": 0}}}

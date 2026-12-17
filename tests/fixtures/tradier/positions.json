@@ -1,0 +1,4 @@
+{"_source": "hand-written from docs.tradier.com, Get Positions (GET /v1/accounts/{id}/positions): a list of two, a short quantity negative; not a recording",
+ "positions": {"position": [
+  {"cost_basis": 1400.0, "date_acquired": "2026-12-01T14:30:00.000Z", "id": 130089, "quantity": 10.0, "symbol": "AAPL"},
+  {"cost_basis": -500.0, "date_acquired": "2026-12-02T14:30:00.000Z", "id": 130090, "quantity": -5.0, "symbol": "TSLA"}]}}

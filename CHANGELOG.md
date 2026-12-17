@@ -3,6 +3,109 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## 0.2.0
+
+Live trading opens to other brokers. Backtests are unchanged; Interactive Brokers and Kraken are
+unchanged.
+
+### Added
+
+- `tradewind.live.rest`: what the REST broker adapters share, on the standard library only. A
+  client with an injectable transport (so tests answer from fixtures), a rate limiter and
+  retries (a 429 is waited out honouring `Retry-After`; a read is retried on a 5xx or a network
+  error; an order is never retried), pluggable authentication (`HeaderAuth` for a key and a
+  secret, `HmacAuth` for a computed signature, `OAuth2Auth` for a refreshable bearer token),
+  `SecretSet` (redacted, scrubbed from every error and log line, never pickled), `ModeGuard`
+  (paper or sandbox by default; a production endpoint needs `live=True` **and**
+  `TRADEWIND_<BROKER>_LIVE=1`) and `RestBrokerAdapter`, the base of an adapter (queue,
+  acknowledgements, executions deduplicated, cancellations, snapshot, risk limits, state file).
+- `tests/broker_contract.py`: the contract every broker adapter must pass, run on an in-memory
+  venue with no network and no key (paper by default, two keys for production, signed
+  executions reported once, a refusal is a message, an order is never sent twice, no secret
+  anywhere).
+- `tradewind.live.alpaca.AlpacaAdapter` and `--broker alpaca` in the daily run: US stocks, ETFs
+  and crypto on an Alpaca **paper** account; REST polling, and the `trade_updates` WebSocket
+  with `pip install tradewind[alpaca]` (`stream=True`). **Experimental**: written from Alpaca's
+  documentation, tested on hand-written answers, never run against the real broker. The daily
+  run is paper only (no live option on the command line); the adapter accepts the production
+  URL only with `live=True` and `TRADEWIND_ALPACA_LIVE=1`.
+- `tradewind.live.tradier.TradierAdapter` (`docs/brokers/tradier.md`): US stocks and ETFs on a
+  Tradier **sandbox** account, by REST polling; the side (`sell_short`, `buy_to_cover`) chosen
+  from the position, the quota answer (HTTP 400) waited out on a read and a refusal on an order,
+  executions priced from the average fill price. **Experimental**: written from Tradier's
+  documentation, tested on hand-written answers, never run against Tradier or its sandbox. No
+  `--broker tradier` in the daily run (no opening-auction duration).
+- `tradewind.live.binance.BinanceAdapter` (`docs/brokers/binance.md`): crypto **spot** on a Binance
+  **testnet** account, by REST polling; HMAC SHA256 signed queries (the documented example is a
+  test), lot and tick rounding, balances as positions, a 418 never retried, commissions priced
+  in the quote asset. **Experimental**: written from Binance's documentation, tested on
+  hand-written answers, never run against Binance or its testnet. No `--broker binance` in the
+  daily run.
+- `tradewind.live.coinbase.CoinbaseAdapter` (`docs/brokers/coinbase.md`): crypto **spot** on
+  Coinbase Advanced Trade; a fresh ES256 JWT per request (`pip install tradewind[coinbase]`),
+  sizes and prices on the product's increments, balances as positions, adjusted fills reported
+  not applied. Coinbase has no paper account: the default is its static sandbox, and anything
+  real needs `live=True` and `TRADEWIND_COINBASE_LIVE=1`. **Experimental**: written from the
+  documentation read on 2026-12-13, tested on hand-written answers, never run against Coinbase.
+- `tradewind.live.bybit.BybitAdapter` (`docs/brokers/bybit.md`): crypto **spot** on a Bybit
+  unified account (V5), **testnet** by default (demo trading accepted); signed headers, the
+  `retCode` envelope read (10006 waited out on a read, a refusal on an order), lot and tick
+  rounding, balances as positions, executions in seven-day windows. **Experimental**: written
+  from the documentation read on 2026-12-13, tested on hand-written answers, never run against Bybit.
+- `tradewind.live.tastytrade.TastytradeAdapter` (`docs/brokers/tastytrade.md`): US stocks and
+  ETFs on a Tastytrade **sandbox** account (`api.cert.tastyworks.com`); OAuth2 refresh with a
+  JSON body and a 15-minute token, the required `User-Agent`, the opening or closing action
+  chosen from the position, executions from the order's fills, recovery by
+  `external-identifier` (which the API does not deduplicate). **Experimental**: written from the
+  documentation read on 2026-12-13, tested on hand-written answers, never run against Tastytrade.
+- `OAuth2Auth`: `json_body=` (a token request as JSON), `default_expires=` (when the answer has no
+  `expires_in`), and the client's headers on the token call (a required `User-Agent`); error
+  text read from a nested `{"error": {"message", "errors": [...]}}` as well.
+- `tradewind.live.bitfinex.BitfinexAdapter` (`docs/brokers/bitfinex.md`): crypto **spot** on a
+  Bitfinex exchange wallet (REST v2). Paper trading is a sub-account on the production host, so
+  the guard is on the key: only a key whose user info says `PPT_ENABLED` trades without
+  `live=True` and `TRADEWIND_BITFINEX_LIVE=1`. HMAC SHA384 with a strictly increasing nonce,
+  integer `cid` kept in the state file, statuses read from the glossary's texts. **Experimental**:
+  written from the documentation read on 2026-12-13, tested on hand-written answers, never run
+  against Bitfinex.
+- `tradewind.live.dydx.DydxAdapter` (`docs/brokers/dydx.md`): dYdX v4 perpetuals, the indexer read
+  by REST (**testnet** by default) and orders placed through an `OrderNode` you supply: dYdX has
+  no API key, an order is a wallet-signed transaction, and its format is documented only through
+  dYdX's own client, so the signing stays outside Tradewind (no wallet secret in the adapter).
+  Long-term limit orders only. **Experimental**: written from the documentation read on
+  2026-12-13, tested on hand-written answers, never run against dYdX.
+- Tradier, after re-reading its documentation: the orders listing asks 1000 a page (the default
+  is 25) and reads the next pages; `pending_cancel` and `cancelled` are known statuses; the
+  plain-text quota answer and its expiry are read; an `errors` body in a 200 answer to an order
+  is a refusal (after a lookup by `tag`), no longer `UNCONFIRMED`.
+- `RestClient`: a `form=` body (`application/x-www-form-urlencoded`), an authenticator may
+  rewrite the prepared request's `url` and `body` (a signature appended to the query), and the
+  error text is read from `msg`, `fault.faultstring` and `errors.error` as well as `message`.
+- `docs/brokers.md`: the status of every broker of the plan ("tested on fixtures, not proven in
+  real" for each adapter written) and the list of those **not written because their documentation
+  could not be obtained** on 2026-12-13 (Charles Schwab, TradeStation, Webull, Public, the generic
+  FIX connector), with the pages tried and why they could not be used.
+- `docs/brokers.md`: the plan for the other brokers (Tradier, Public, Webull, Charles Schwab,
+  TradeStation, Tastytrade, Binance, Bybit, Coinbase, Bitfinex, dYdX, then FIX: a generic
+  adapter and, on request, Bloomberg EMSX, Trading Technologies, Wolverine, Clear Street, SS&C
+  Eze): API, authentication, asset classes, paper environment, effort, risk, order of work.
+
+### Order safety (adversarial review of the 0.2.0 draft)
+
+- The default transport no longer follows redirects (the key and secret headers would have
+  followed them, to any host, production included); a stream that breaks mid-answer is a network
+  error, not an exception; secrets are scrubbed before an error text is cut.
+- An order whose answer cannot be used (a 2xx that is not JSON or not an object, a 3xx, a 408, a
+  broken stream) is **ambiguous** like a 5xx: looked up by `client_order_id`, never resent, and
+  reported as `UNCONFIRMED` when not found. The guard is checked again before every order.
+- Recovery accepts the order found only if it is the same order (symbol, side, quantity): an id
+  used before is not taken for the new one. Executions listed for a working order are kept only
+  if they belong to it. A filled, cancelled or expired order stays working until the executions
+  it reports have been seen. Our working orders are recognised after a lost state file
+  (`twa-`, `tw-` ids, `own_prefixes`).
+- Daily run: an empty `--alpaca-allowed` refuses every order (it was "no list"); a non-finite or
+  negative `--alpaca-max-order` and a non-finite quantity are refused.
+
 ## 0.1.1
 
 ### Fixed

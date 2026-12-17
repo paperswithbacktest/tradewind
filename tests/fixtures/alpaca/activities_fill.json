@@ -1,0 +1,13 @@
+{
+  "_source": "hand-written from docs.alpaca.markets, Get account activities by type (FILL): id, activity_type, type, order_id, order_status, symbol, side, qty, price, cum_qty, leaves_qty, transaction_time",
+  "result": [
+    {"id": "20261211093000000::61e69015-8549-4bfd-b9c3-01e75843f47d", "activity_type": "FILL", "type": "partial_fill",
+     "order_id": "61e69015-8549-4bfd-b9c3-01e75843f47d", "order_status": "partially_filled", "symbol": "AAPL",
+     "side": "buy", "qty": "4", "price": "101.5", "cum_qty": "4", "leaves_qty": "6",
+     "transaction_time": "2026-12-11T14:30:00.123456789Z"},
+    {"id": "20261211093001000::61e69015-8549-4bfd-b9c3-01e75843f47d", "activity_type": "FILL", "type": "fill",
+     "order_id": "61e69015-8549-4bfd-b9c3-01e75843f47d", "order_status": "filled", "symbol": "AAPL",
+     "side": "buy", "qty": "6", "price": "101.6", "cum_qty": "10", "leaves_qty": "0",
+     "transaction_time": "2026-12-11T14:30:01.000000000Z"}
+  ]
+}

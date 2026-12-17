@@ -1,0 +1,4 @@
+{"_source": "hand-written from docs.cdp.coinbase.com, Get Order (GET /api/v3/brokerage/orders/historical/{order_id}): order_id, product_id, side, client_order_id, status, filled_size, average_filled_price, total_fees, created_time, last_fill_time, order_configuration. Not a recording",
+ "order": {"order_id": "11111-00000-000000", "product_id": "BTC-USD", "side": "BUY", "client_order_id": "c-1", "status": "OPEN",
+           "filled_size": "0", "average_filled_price": "0", "total_fees": "0", "created_time": "2026-12-11T14:30:00Z", "last_fill_time": null,
+           "order_configuration": {"limit_limit_gtc": {"base_size": "0.1", "limit_price": "50000.00", "post_only": false}}}}

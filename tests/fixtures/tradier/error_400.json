@@ -1,0 +1,2 @@
+{"_source": "hand-written from docs.tradier.com, Place an Order: the errors envelope of a refused order; not a recording",
+ "errors": {"error": ["Invalid parameter, quantity: must be greater than 0"]}}

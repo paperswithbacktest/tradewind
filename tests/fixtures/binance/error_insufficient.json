@@ -1,0 +1,2 @@
+{"_source": "hand-written from the Binance Spot API docs, Error codes (-2010 NEW_ORDER_REJECTED): the error body, HTTP 400; not a recording",
+ "code": -2010, "msg": "Account has insufficient balance for requested action."}

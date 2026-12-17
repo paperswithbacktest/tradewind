@@ -1,0 +1,4 @@
+{"_source": "hand-written from the Binance Spot API docs, Account trade list (GET /api/v3/myTrades): the shape of one trade; not a recording",
+ "result": [{"symbol": "BTCUSDT", "id": 28457, "orderId": 28, "orderListId": -1, "price": "50000.00000000", "qty": "0.00400000",
+   "quoteQty": "200.00000000", "commission": "0.00000400", "commissionAsset": "BTC", "time": 1765470001000, "isBuyer": true,
+   "isMaker": false, "isBestMatch": true}]}

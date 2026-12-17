@@ -1,0 +1,2 @@
+{"_source": "hand-written from the Binance Spot API docs, Error codes (-1021 INVALID_TIMESTAMP): the error body, HTTP 400; not a recording",
+ "code": -1021, "msg": "Timestamp for this request is outside of the recvWindow."}

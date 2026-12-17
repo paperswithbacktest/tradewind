@@ -1,0 +1,2 @@
+{"_source": "hand-written from docs.bitfinex.com/reference/rest-auth-order-trades: [0] ID, [1] SYMBOL, [2] MTS, [3] ORDER_ID, [4] EXEC_AMOUNT, [5] EXEC_PRICE, [6] ORDER_TYPE, [7] (placeholder), [8] MAKER, [9] FEE, [10] FEE_CURRENCY, [11] CID. Not a recording",
+ "result": [402088407, "tBTCUSD", 1765470001000, 1747566428, 0.1, 50000, "EXCHANGE LIMIT", 50000, -1, -0.0002, "BTC", 1]}

@@ -1,0 +1,3 @@
+{"_source": "hand-written from developer.tastytrade.com, Get Account Balances and the balances OpenAPI file: data.cash-balance, net-liquidating-value, currency (decimal strings). Not a recording",
+ "data": {"account-number": "5WX01234", "cash-balance": "25000.5", "net-liquidating-value": "53870.5", "equity-buying-power": "50000.0", "currency": "USD"},
+ "context": "/accounts/5WX01234/balances"}

@@ -1,0 +1,2 @@
+{"_source": "hand-written from docs.bitfinex.com/reference/rest-auth-wallets: [TYPE, CURRENCY, BALANCE, UNSETTLED_INTEREST, AVAILABLE_BALANCE, LAST_CHANGE, LAST_CHANGE_METADATA]. Not a recording",
+ "result": [["exchange", "USD", 10000, 0, 10000, null, null], ["exchange", "BTC", 0.6, 0, 0.5, null, null], ["exchange", "XYZ", 3, 0, 3, null, null], ["margin", "USD", 500, 0, 500, null, null]]}

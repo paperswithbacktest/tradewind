@@ -37,6 +37,7 @@ backtrader's own results, bar by bar:
 | Live trading on Interactive Brokers (paper first): `tradewind.live`, `pip install 'tradewind[ibkr]'` | preview ([Live trading](live-trading.md)) |
 | Daily paper run of a meta-portfolio: signals after the close, a capped and rounded book, proposed orders, live against backtest: `python -m tradewind.live.daily` | preview, paper accounts only ([the daily paper run](live-paper.md)) |
 | Live trading on Kraken, crypto spot (USD or EUR pairs), one strategy or a daily meta-portfolio: `KrakenAdapter`, `--broker kraken` | preview, validation mode by default ([live trading on Kraken](live-kraken.md), [the daily run on Kraken](live-kraken-daily.md)) |
+| Other brokers: the shared REST toolkit (`tradewind.live.rest`) and the Alpaca paper adapter (`AlpacaAdapter`, `--broker alpaca`), with the plan for the next ones | experimental, paper only, never run against the real broker ([brokers](brokers.md)) |
 | Plots (equity against a benchmark, drawdown, monthly returns, exposure and turnover) and a bridge to pyfolio and alphalens tear sheets | done, opt-in: `tradewind[plot]`, `tradewind[tearsheets]` ([Plots and tear sheets](plots.md)) |
 | backtrader's resampling and replay, its own `cerebro.plot()`, `optstrategy` | not available yet |
 

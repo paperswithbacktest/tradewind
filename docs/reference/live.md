@@ -28,6 +28,24 @@ interface may change.
 
 ::: tradewind.live.kraken
 
+::: tradewind.live.rest
+
+::: tradewind.live.alpaca
+
+::: tradewind.live.tradier
+
+::: tradewind.live.binance
+
+::: tradewind.live.coinbase
+
+::: tradewind.live.bybit
+
+::: tradewind.live.tastytrade
+
+::: tradewind.live.bitfinex
+
+::: tradewind.live.dydx
+
 ::: tradewind.live.fake
 
 ## The daily run of a meta-portfolio
