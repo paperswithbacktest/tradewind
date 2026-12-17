@@ -571,7 +571,7 @@ class RestBrokerAdapter:
       ``fetch_fills(working) -> list[VenueFill]`` (the executions of the working orders);
     * ``fetch_account() -> (cash, equity)``; ``fetch_positions() -> [(symbol, qty, avg cost)]``;
       ``fetch_open_orders() -> list[VenueOrder]`` (ours only: ``client_id`` known); ``fetch_fills_since(ns) -> list[VenueFill]``.
-    * ``receive() -> list`` -- optional: ``VenueOrder`` / ``VenueFill`` / ``Connection`` the
+    * ``receive() -> list`` -- optional: ``VenueOrder`` / ``VenueFill`` / ``Connection`` / ``Notice`` the
       adapter's own stream thread queued; read on the engine's thread by ``drain``.
     """
 
@@ -859,7 +859,7 @@ class RestBrokerAdapter:
                     self._ingest_fill(item)
                 elif isinstance(item, VenueOrder):
                     self._ingest_order(item)
-                elif isinstance(item, Connection):
+                elif isinstance(item, (Connection, Notice)):
                     self._queue.append(item)
             self.poll()
         except RestError as exc:

@@ -137,6 +137,7 @@ nav:
       - TradeStation (SIM): brokers/tradestation.md
       - Webull (test environment): brokers/webull.md
       - Public (no paper, preview only): brokers/public.md
+      - FIX, generic (your transport): brokers/fix.md
       - Keeping IB Gateway running: keeping-ib-gateway-running.md
   - Analyzers: analyzers.md
   - Plots and tear sheets: plots.md

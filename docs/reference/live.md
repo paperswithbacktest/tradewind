@@ -51,6 +51,9 @@ interface may change.
 ::: tradewind.live.webull
 
 ::: tradewind.live.public
+::: tradewind.live.fix
+
+::: tradewind.live.fixwire
 
 ::: tradewind.live.fake
 

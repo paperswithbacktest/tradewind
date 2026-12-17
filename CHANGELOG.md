@@ -95,6 +95,18 @@ unchanged.
   deterministic UUID (the deduplication key), executions from the order's `trades`. **Experimental**:
   written from the documentation and the official SDK's models read on 2026-12-15, tested on
   hand-written answers, never run against Public.
+- `tradewind.live.fix.FixAdapter` and `tradewind.live.fixwire` (`docs/brokers/fix.md`): a generic
+  FIX adapter (4.2, 4.4, FIXT 1.1 with FIX 5.0 SP2) with **no FIX engine and no socket**: the
+  tag=value encoding (`BodyLength`, `CheckSum`), the initiator's session layer (Logon, Heartbeat,
+  TestRequest, ResendRequest, SequenceReset gap fill and reset, Reject, Logout; sequence numbers
+  kept in a file; a lost `NewOrderSingle` is gap-filled, never resent) and `NewOrderSingle`,
+  `OrderCancelRequest`, `ExecutionReport` and `OrderCancelReject`, over a `FixTransport` **you**
+  supply. A session you call `paper` is the default; `live` needs `live=True` and
+  `TRADEWIND_FIX_LIVE=1`; `FIX_USERNAME` and `FIX_PASSWORD` come from the environment.
+  **Experimental**: written from the public specification as mirrored by OnixS's FIX dictionary,
+  read on 2026-12-15, tested on exchanges written by hand, never run against a counterparty.
+  Charles Schwab stays unwritten: its Trader API specification is behind a developer login.
+- `RestBrokerAdapter.drain` queues the `Notice` messages an adapter's `receive` returns.
 - Tradier, after re-reading its documentation: the orders listing asks 1000 a page (the default
   is 25) and reads the next pages; `pending_cancel` and `cancelled` are known statuses; the
   plain-text quota answer and its expiry are read; an `errors` body in a 200 answer to an order
