@@ -30,11 +30,11 @@ only when a user has run it on a paper or sandbox account and reported back.
 | Tastytrade | `tastytrade` | tested on fixtures, **not proven in real** | sandbox (`api.cert.tastyworks.com`) | none | [Tastytrade](brokers/tastytrade.md) |
 | Bitfinex (exchange wallet) | `bitfinex` | tested on fixtures, **not proven in real** | a paper-trading sub-account (the guard is on the key: `PPT_ENABLED`) | none | [Bitfinex](brokers/bitfinex.md) |
 | dYdX v4 (perpetuals) | `dydx` | tested on fixtures, **not proven in real**; signing through an `OrderNode` you supply | testnet indexer | none | [dYdX](brokers/dydx.md) |
-| Charles Schwab | none | **not written: documentation not obtained** | | | below |
+| Charles Schwab | none | **not written: documentation not obtained** (the Trader API specification is given only to a logged-in developer account) | | | below |
 | TradeStation | none | **not written: documentation not obtained** | | | below |
 | Webull | none | **not written: documentation not obtained** | | | below |
 | Public | none | **not written: documentation not obtained** | | | below |
-| FIX, generic | none | **not written: documentation not obtained** | | | below |
+| FIX, generic (4.2, 4.4, 5.0 SP2) | `fix` | tested on exchanges written by hand, **not proven in real**; the transport is yours | a session you call `paper`; the live one needs both keys | none | [FIX](brokers/fix.md) |
 | Bloomberg EMSX, Trading Technologies, Wolverine, Clear Street, SS&C Eze | none | on request (section 4.3) | | | |
 
 Each page lists, under "What to check", the points the documentation left open, to be confirmed
@@ -46,11 +46,11 @@ pages could not be read in a usable form, so nothing was written:
 
 | Broker | What was tried | Why it stopped |
 |---|---|---|
-| Charles Schwab | developer.schwab.com/, /products/trader-api--individual, /user-guides/get-started/authenticate-with-oauth | HTTP 403 on every page |
+| Charles Schwab | developer.schwab.com/, /products/trader-api--individual, /user-guides/get-started/authenticate-with-oauth (2026-12-13); the same product page and a search for the OpenAPI file (2026-12-15) | HTTP 403 on every page. The Trader API specification is given to a logged-in developer account only, and we use no account. Only third-party copies of it are public (a catalogue, a Rust crate's `docs/`): none was read, because an adapter must come from Schwab's own documentation and these copies can be stale or mislabelled |
 | TradeStation | api.tradestation.com/docs/ (read: SIM and live hosts, OAuth2 refresh, rate limits, HTTP basics), /docs/specification | the endpoint reference (orders, positions, balances) is drawn by JavaScript: the fetched page has no endpoint in it; /docs/llms.txt answers 404; the only machine-readable specification found (github.com/tradestation/api-docs) is the older Swagger 2.0 one, not v3 |
 | Webull | developer.webull.com/api-doc/, /apis/docs/authentication/overview, /authentication/signature (read, with a worked example), /trade-api/overview, /trade-api/stock, /reference/common-order-place, /reference/order-detail, /apis/docs/sdk (hosts), /webull-open-api-reference, /reference/custom/trading-api | the request and response schemas of the order, balance and position endpoints are empty on the fetched pages (rendered by JavaScript); no OpenAPI file is linked |
 | Public | public.com/api/docs, /resources/order-placement/place-order, get-order, cancel-order, preflight-single-leg, preflight-multi-leg, /resources/authorization/create-personal-access-token, /resources/account-details/get-account-portfolio-v2, /resources/list-accounts/get-accounts (all read) | **no page gives the API host**, the `instrument` and `expiration` objects are collapsed, rate limits are absent; /api/docs/getting-started and /api/docs/llms.txt answer 403. Public also has no paper environment |
-| FIX, generic | fixtrading.org/standards/fix-4-4/, /standards/fix-protocol/, /standards/technical-standards/, /fixsession/, /packages/fix-tagvalue-encoding/, /packages/fix-4-4-specification-with-20030618-errata/, /legacy-fix-specifications/; orchimate.org (FIX Latest messages and fields: NewOrderSingle, ExecutionReport, OrderCancelRequest, Logon, SequenceReset, CheckSum, BodyLength) | the message layouts were readable, but the tag=value encoding (how `BodyLength` and `CheckSum` are computed: "see Volume 2") and the session protocol (sequence numbers, resend, gap fill) are in PDFs whose download links are placeholders; a session cannot interoperate without them |
+| ~~FIX, generic~~ | written on 2026-12-15 | the session protocol and the tag=value encoding were readable on OnixS's public FIX dictionary (see [FIX](brokers/fix.md) and `CLEANROOM.md`) |
 
 Each of these can be written as soon as someone provides the pages (a saved copy of the reference,
 an OpenAPI file, the FIX PDFs): open an issue with them.
@@ -357,7 +357,7 @@ FIX is a different shape: a stateful session over TCP (TLS or a VPN) with sequen
 a request/response API. A **generic FIX adapter** is built once and the platforms below are
 configurations of it plus their own quirks.
 
-*Generic FIX adapter* (`tradewind.live.fix`, 10 days). Messages: `D` NewOrderSingle, `F`
+*Generic FIX adapter* (`tradewind.live.fix`, **written on 2026-12-15**: see [FIX](brokers/fix.md); the plan that follows is what it was built from). Messages: `D` NewOrderSingle, `F`
 cancel, `G` cancel/replace, `8` ExecutionReport (tags `11` ClOrdID, `37` OrderID, `17` ExecID,
 `39` OrdStatus, `150` ExecType, `31`/`32` LastPx/LastQty, `14` CumQty, `6` AvgPx, `151`
 LeavesQty, `58` Text, `103` OrdRejReason), `9` OrderCancelReject; session: `A` Logon (with
