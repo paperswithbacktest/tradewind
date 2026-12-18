@@ -3,6 +3,47 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## 0.2.1 (2026-12-18)
+
+Broker adapters checked without an account: against the brokers' published API descriptions and
+against simulated servers built from them.
+
+**Honest label: adapters validated against public specifications and simulated servers only; no
+live broker session.** No account, no key, no order and no authenticated call to any broker was
+involved. Adapters remain experimental; Interactive Brokers (paper, daily) is still the only
+broker proven in real.
+
+### Changed (behaviour)
+
+- After a read refused with HTTP 401/403 in the middle of a session, the session stays **stopped**
+  until an explicit `connect()` (it used to poll again at every drain), and the `Connection`
+  message changes: `connected=False`, `code` is the HTTP status (it was 0), and the text says the
+  credentials were refused. A 403 on a read that is not about the key (a missing right on one
+  endpoint) stops the whole session too. Users of 0.2.0 who relied on a later poll recovering by
+  itself must reconnect.
+
+### Fixed
+
+- Alpaca: an order sent again with a `client_order_id` the broker already holds (a restart, a retry
+  after a time-out) is followed, not reported as rejected.
+- TradeStation: same for a repeated `OrderConfirmID`, for the same order only.
+- A key refused in the middle of a session (HTTP 401/403) stops the session with one `Connection`
+  message instead of failing at every poll.
+- Alpaca: limit and stop prices are put on the documented price increment (buy limit rounded down,
+  sell limit rounded up, stop to the nearest); quantities and prices are sent as plain decimals
+  (never `5e-05`), quantities to 9 decimals; recovery after an ambiguous failure uses
+  `GET /v2/orders:by_client_order_id`; fractional limit and stop orders are allowed (`day`).
+- TradeStation: prices as plain decimals.
+- Tests: three full-sync tests (Public, Tradier, Webull) no longer depend on the wall clock; Alpaca
+  fixtures are now valid by the published description.
+
+### Added
+
+- `tools/fetch_broker_specs.py` and tests `test_spec_*`, `test_sim_*`, `test_property_brokers`.
+- `tests/test_live_guards.py`: the double lock of production for the eleven REST adapters.
+- A non-blocking weekly CI job (`broker-specs.yml`) that fetches the public descriptions, compares
+  their SHA-256 and runs the contract tests.
+
 ## 0.2.0 (2026-12-17)
 
 Live trading opens to other brokers. Backtests are unchanged; Interactive Brokers and Kraken are
