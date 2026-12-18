@@ -28,16 +28,17 @@ import collections
 import datetime as _dt
 import hashlib
 import hmac
+import http.client
 import json
 import math
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 
 from ..comminfo import CommInfoBase
 from .adapter import AdapterError, BarRecord
@@ -53,6 +54,8 @@ from .messages import (
     OrderRequest,
     Rejected,
 )
+from .rest import _as_response
+from .rest import urllib_transport as _https
 
 API_URL = "https://api.kraken.com"
 KEY_ENV = "KRAKEN_API_KEY"
@@ -72,9 +75,14 @@ HEAVY_CALLS = frozenset({"TradesHistory", "QueryTrades", "Ledgers", "QueryLedger
 #: calls the REST counter does not count (the matching engine's limiter does)
 ORDER_CALLS = frozenset({"AddOrder", "AddOrderBatch", "CancelOrder", "CancelOrderBatch", "CancelAll",
                          "EditOrder", "AmendOrder"})
-#: errors after which a read call is tried again
+#: errors after which a read call is tried again (compared without the spaces after the colons: the
+#: rate-limit guide writes "EService: Throttled: [UNIX timestamp]", the API answers "EService:Throttled")
 RETRYABLE = ("EAPI:Rate limit exceeded", "EService:Throttled", "EService:Unavailable", "EService:Busy",
              "EGeneral:Temporary lockout")
+#: errors that say the key is refused (or may not read): nothing is gained by asking again
+REFUSED = ("EAPI:Invalid key", "EAPI:Invalid signature", "EGeneral:Permission denied")
+#: the longest wait a throttling answer can make us sit (seconds)
+MAX_WAIT = 60.0
 
 DEFAULT_TAKER_FEE = 0.004            # the entry tier; AssetPairs' fee tables are deprecated
 DAY_NS = 86_400 * 1_000_000_000
@@ -200,26 +208,42 @@ class CallCounter:
 # --------------------------------------------------------------------------------------------- #
 # REST                                                                                          #
 # --------------------------------------------------------------------------------------------- #
-class KrakenError(AdapterError):
-    """Kraken answered with errors (``errors``: Kraken's strings, e.g. ``EOrder:Insufficient funds``)."""
+def _squash(error: str) -> str:
+    """``EService: Throttled: 1700000000`` as ``EService:Throttled:1700000000`` (Kraken's own pages and its
+    answers do not space the colons alike)."""
+    return re.sub(r":\s+", ":", error.strip())
 
-    def __init__(self, errors, method: str = ""):
+
+class KrakenError(AdapterError):
+    """Kraken answered with errors (``errors``: Kraken's strings, e.g. ``EOrder:Insufficient funds``), or
+    the answer did not come (``status`` the HTTP status, 0 for the network).
+
+    ``ambiguous``: for an order, the failure does not say whether Kraken took it (a network error, a time-out,
+    a cut or unreadable answer, a 5xx): the order may be held, and must be looked up, never sent again.
+    ``retry_after``: seconds a throttling answer asks for (``Retry-After``, or the timestamp of
+    ``EService:Throttled``)."""
+
+    def __init__(self, errors, method: str = "", status: int = 0, *, ambiguous: bool = False,
+                 retry_after: float | None = None):
         self.errors = [str(e) for e in (errors if isinstance(errors, (list, tuple)) else [errors])]
         self.method = method
+        self.status = int(status)
+        self.ambiguous = bool(ambiguous)
+        self.retry_after = retry_after
         super().__init__(f"{method + ': ' if method else ''}{', '.join(self.errors)}")
 
     def retryable(self) -> bool:
-        return any(e.startswith(RETRYABLE) for e in self.errors)
+        """A read worth asking again: a throttling or maintenance answer, a 408/429, a 5xx."""
+        return (any(_squash(e).startswith(RETRYABLE) for e in self.errors) or self.status in (408, 429)
+                or self.status >= 500)
+
+    def refused(self) -> bool:
+        """The key is refused: an invalid key or signature, no permission, or HTTP 401/403."""
+        return any(_squash(e).startswith(REFUSED) for e in self.errors) or self.status in (401, 403)
 
 
-def urllib_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> tuple[int, str]:
-    """The default transport: one HTTPS request, ``(status, text)``."""
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8", "replace")
+#: the shared transport (redirects are never followed: the key would go wherever ``Location`` points)
+urllib_transport = _https
 
 
 def _form(value) -> str:
@@ -228,10 +252,21 @@ def _form(value) -> str:
     return str(value)
 
 
+def _retry_after(headers: Mapping[str, str]) -> float | None:
+    for k, v in headers.items():
+        if k.lower() == "retry-after":
+            try:
+                return max(0.0, float(v))
+            except ValueError:
+                return None
+    return None
+
+
 class KrakenREST:
     """Kraken's spot REST API: ``public(method, params)`` (no key) and ``private(method, data)``
-    (signed). ``transport(method, url, headers, body, timeout) -> (status, text)`` is
-    replaceable (tests answer from recorded documentation examples).
+    (signed). ``transport(method, url, headers, body, timeout) -> (status, text)`` (or an
+    ``HttpResponse``, which also carries the headers: ``Retry-After`` is read) is replaceable (tests
+    answer from recorded documentation examples).
 
     ``tier``: the account's verification tier, for the REST counter (``TIERS``).
     ``public_interval``: seconds between two public calls (1 by default).
@@ -242,7 +277,8 @@ class KrakenREST:
     def __init__(self, credentials: Credentials | None = None, *, base_url: str = API_URL,
                  transport: Callable | None = None, timeout: float = 30.0, tier: str = "starter",
                  public_interval: float = 1.0, retries: int = 3, backoff: tuple = (2.0, 5.0, 15.0),
-                 now=time.monotonic, sleep=time.sleep, nonce: NonceSource | None = None):
+                 now=time.monotonic, sleep=time.sleep, nonce: NonceSource | None = None,
+                 clock: Callable[[], float] = time.time):
         if tier not in TIERS:
             raise ValueError(f"tier is one of {sorted(TIERS)}")
         self.credentials = credentials
@@ -253,38 +289,55 @@ class KrakenREST:
         self.public_interval = float(public_interval)
         self.retries = int(retries)
         self.backoff = tuple(backoff)
-        self._now, self._sleep = now, sleep
+        self._now, self._sleep, self._clock = now, sleep, clock
         self._last_public = -math.inf
         self.nonce = nonce or NonceSource()
         self.calls: collections.Counter = collections.Counter()
+        self.warnings: list[str] = []                  # the ``W...`` entries of the last answers (not errors)
 
     def _scrub(self, text: str) -> str:
         return self.credentials.scrub(text) if self.credentials is not None else text
 
-    def _decode(self, method: str, status: int, text: str):
+    def _decode(self, method: str, status: int, text: str, headers: Mapping[str, str] | None = None):
+        wait = _retry_after(headers or {})
         try:
             payload = json.loads(text)
         except ValueError:
-            raise KrakenError([f"HTTP {status}: not JSON: {self._scrub(text[:200])}"], method) from None
-        errors = payload.get("error") or []
+            # a 200 whose body is cut or not JSON, or an error page (a 502 of a proxy): for an order, ambiguous
+            raise KrakenError([f"HTTP {status}: not JSON: {self._scrub(text[:200])}"], method, status,
+                              ambiguous=status == 200 or status >= 500 or status == 408, retry_after=wait) from None
+        if not isinstance(payload, dict):
+            raise KrakenError([f"HTTP {status}: not an object"], method, status, ambiguous=status == 200 or status >= 500)
+        entries = [self._scrub(str(e)) for e in payload.get("error") or []]
+        errors = [e for e in entries if not e.startswith("W")]          # "W..." is a warning: the call went through
+        self.warnings = [e for e in entries if e.startswith("W")]
         if errors:
-            raise KrakenError([self._scrub(str(e)) for e in errors], method)
+            for e in errors:
+                m = re.fullmatch(r"EService:Throttled:(\d+)", _squash(e))
+                if m is not None:
+                    wait = max(1.0, float(m.group(1)) - self._clock())
+            raise KrakenError(errors, method, status, retry_after=wait)
         if status >= 400:
-            raise KrakenError([f"HTTP {status}"], method)
+            raise KrakenError([f"HTTP {status}"], method, status, ambiguous=status >= 500 or status == 408,
+                              retry_after=wait)
         return payload.get("result")
 
     def _call(self, method: str, once: Callable, retry: bool):
         attempt = 0
         while True:
+            wait = None
             try:
                 return once()
             except KrakenError as exc:
                 if not retry or not exc.retryable() or attempt >= self.retries:
                     raise
-            except (urllib.error.URLError, OSError, TimeoutError) as exc:
+                wait = exc.retry_after
+            except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as exc:
                 if not retry or attempt >= self.retries:
-                    raise KrakenError([self._scrub(f"network: {type(exc).__name__}: {exc}")], method) from None
-            self._sleep(self.backoff[min(attempt, len(self.backoff) - 1)])
+                    raise KrakenError([self._scrub(f"network: {type(exc).__name__}: {exc}")], method,
+                                      ambiguous=True) from None
+            backoff = self.backoff[min(attempt, len(self.backoff) - 1)]
+            self._sleep(min(MAX_WAIT, backoff if wait is None else wait))
             attempt += 1
 
     def public(self, method: str, params: Mapping | None = None):
@@ -298,8 +351,8 @@ class KrakenREST:
                 self._sleep(wait)
             self._last_public = self._now()
             self.calls[method] += 1
-            status, text = self.transport("GET", url, {"User-Agent": "tradewind"}, None, self.timeout)
-            return self._decode(method, status, text)
+            resp = _as_response(self.transport("GET", url, {"User-Agent": "tradewind"}, None, self.timeout))
+            return self._decode(method, resp.status, resp.text, resp.headers)
 
         return self._call(method, once, retry=True)
 
@@ -321,8 +374,8 @@ class KrakenREST:
                        "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
                        "User-Agent": "tradewind"}
             self.calls[method] += 1
-            status, text = self.transport("POST", self.base_url + path, headers, postdata.encode(), self.timeout)
-            return self._decode(method, status, text)
+            resp = _as_response(self.transport("POST", self.base_url + path, headers, postdata.encode(), self.timeout))
+            return self._decode(method, resp.status, resp.text, resp.headers)
 
         return self._call(method, once, retry=not order_call)
 
@@ -367,20 +420,39 @@ class PairInfo:
                    float(_dec(d.get("tick_size"))), str(d.get("status", "online")))
 
     def round_volume(self, quantity: float) -> float:
-        """``quantity`` cut toward zero to ``lot_decimals`` (sign kept)."""
+        """``quantity`` cut toward zero to ``lot_decimals`` (sign kept). Float noise below 12 significant
+        digits is not a missing lot (``99.99999999999999`` is ``100``)."""
+        if not math.isfinite(quantity):
+            return 0.0
         step = Decimal(1).scaleb(-self.lot_decimals)
-        v = _dec(abs(quantity)).quantize(step, rounding=ROUND_DOWN)
+        try:
+            v = Decimal(f"{abs(quantity):.12g}").quantize(step, rounding=ROUND_DOWN)
+        except InvalidOperation:                       # more digits than a decimal context holds
+            return 0.0
         return math.copysign(float(v), quantity) if v else 0.0
 
     def fmt_volume(self, quantity: float) -> str:
-        return f"{abs(quantity):.{self.lot_decimals}f}"
+        """The ``volume`` text: ``lot_decimals`` decimals, a plain decimal."""
+        step = Decimal(1).scaleb(-self.lot_decimals)
+        return format(Decimal(f"{abs(quantity):.12g}").quantize(step, rounding=ROUND_DOWN), "f")
 
-    def fmt_price(self, price: float) -> str:
-        p = _dec(price)
-        if self.tick_size > 0:
-            tick = _dec(self.tick_size)
-            p = (p / tick).quantize(Decimal(1)) * tick
-        return f"{float(p):.{self.pair_decimals}f}"
+    def fmt_price(self, price: float, side: str | None = None) -> str:
+        """A price on the pair's ``tick_size`` (and ``pair_decimals``): Kraken refuses more precision. **Once**,
+        in the prudent direction for a limit: a buy limit goes down and a sell limit up (``side``), so the
+        order never reaches past the price given; ``side=None`` (a trigger price) goes to the nearest.
+        ``ValueError`` for a price that is not positive or that rounds to nothing."""
+        if not math.isfinite(price) or price <= 0:
+            raise ValueError("a price must be a positive finite number")
+        exact = Decimal(f"{price:.12g}")
+        step = max(_dec(self.tick_size) if self.tick_size > 0 else Decimal(0), Decimal(1).scaleb(-self.pair_decimals))
+        rounding = ROUND_HALF_UP if side is None else ROUND_DOWN if side == "buy" else ROUND_CEILING
+        try:
+            p = (exact / step).to_integral_value(rounding=rounding) * step
+            if p <= 0:
+                raise ValueError(f"the price {price:g} rounds to nothing at {self.altname}'s price increment {step}")
+            return format(p.quantize(Decimal(1).scaleb(-self.pair_decimals), rounding=rounding), "f")
+        except InvalidOperation:                       # more digits than a decimal context holds (1e27)
+            raise ValueError(f"{price:g} is not a price Kraken could take") from None
 
     def minimum_refusal(self, volume: float, price: float | None) -> str:
         v = abs(volume)
@@ -470,13 +542,18 @@ def order_fields(req: OrderRequest, pair: PairInfo, *, cl_ord: str, validate: bo
               "ordertype": {"MKT": "market", "LMT": "limit", "STP": "stop-loss",
                             "STP LMT": "stop-loss-limit"}[req.order_type],
               "volume": pair.fmt_volume(volume), "oflags": "fciq", "cl_ord_id": cl_ord}
+    if req.order_type in ("LMT", "STP LMT") and req.limit_price is None:
+        raise ValueError(f"{req.order_type} needs a limit price")
+    if req.order_type in ("STP", "STP LMT") and req.stop_price is None:
+        raise ValueError(f"{req.order_type} needs a stop price")
+    side = fields["type"]
     if req.order_type == "LMT":
-        fields["price"] = pair.fmt_price(float(req.limit_price))
+        fields["price"] = pair.fmt_price(float(req.limit_price), side)
     elif req.order_type == "STP":
         fields["price"] = pair.fmt_price(float(req.stop_price))
     elif req.order_type == "STP LMT":
         fields["price"] = pair.fmt_price(float(req.stop_price))
-        fields["price2"] = pair.fmt_price(float(req.limit_price))
+        fields["price2"] = pair.fmt_price(float(req.limit_price), side)
     if req.order_type != "MKT":
         if req.tif == "GTD" and req.good_till:
             fields.update(timeinforce="GTD", expiretm=str(int(req.good_till) // 1_000_000_000))
@@ -689,18 +766,23 @@ class KrakenAdapter:
         req = OrderRequest(client_id, symbol, float(quantity), order_type, limit_price, stop_price, tif, good_till)
         price = limit_price if order_type in ("LMT", "STP LMT") else stop_price if order_type == "STP" else None
         price = price if price is not None else reference_price
-        if price is None:
-            price = self.last_prices([pair]).get(pair.key)
+        side = "buy" if quantity > 0 else "sell"
         volume = pair.round_volume(abs(float(quantity)))
         out["volume"] = volume
-        reason = pair.minimum_refusal(volume, price)
-        side = "buy" if quantity > 0 else "sell"
-        if not reason:
-            base_av, quote_av = available if available is not None else self._available(pair)
-            signed = volume if side == "buy" else -volume
-            reason = self.limits.check(symbol, signed, price, base_av, 0)
-            if not reason and (check_balance or side == "sell"):     # spot: never sell what is not held
-                reason = balance_refusal(side, volume, price, pair, base_av, quote_av, self.taker_fee)
+        reason = ""
+        try:
+            if price is None:
+                price = self.last_prices([pair]).get(pair.key)
+            reason = pair.minimum_refusal(volume, price)
+            if not reason:
+                base_av, quote_av = available if available is not None else self._available(pair)
+                signed = volume if side == "buy" else -volume
+                reason = self.limits.check(symbol, signed, price, base_av, 0)
+                if not reason and (check_balance or side == "sell"):     # spot: never sell what is not held
+                    reason = balance_refusal(side, volume, price, pair, base_av, quote_av, self.taker_fee)
+        except KrakenError as exc:                         # the check could not be made: nothing is sent
+            self._halt_on_refusal(exc)
+            reason = f"check failed: {exc}"
         if reason:
             out["reason"] = reason
             return out
@@ -716,8 +798,21 @@ class KrakenAdapter:
         try:
             res = self.rest.private("AddOrder", fields) or {}
         except KrakenError as exc:
-            out.update(status="rejected", reason=str(exc))
-            return out
+            if validate:                                   # nothing was created: a refusal is a refusal
+                out.update(status="rejected", reason=str(exc))
+                return out
+            # Kraken keeps one open order per ``cl_ord_id``: after a restart, a retry, or an answer that did not
+            # come (a time-out, a cut body, a 5xx), the order may be held. Look it up by its id; never send again.
+            txid = self._held(cl, pair, side, volume, closed=exc.ambiguous)
+            if txid is None:
+                if exc.ambiguous:
+                    out.update(status="rejected", reason=f"UNCONFIRMED: sending failed ({exc}) and the order was not "
+                                                         "found at Kraken; it may still be there: check the account, "
+                                                         "do not resend")
+                else:
+                    out.update(status="rejected", reason=str(exc))
+                return out
+            res = {"txid": [txid], "descr": {"order": f"{side} {fields['volume']} {pair.altname} (found again by its client id)"}}
         descr = str((res.get("descr") or {}).get("order", ""))
         txids = res.get("txid") or []
         out["descr"] = descr
@@ -730,6 +825,26 @@ class KrakenAdapter:
         self._working[client_id] = _Working(client_id, str(txids[0]), symbol, pair.key, 1.0 if side == "buy" else -1.0,
                                             abs(float(quantity)), volume)
         return out
+
+    def _held(self, cl: str, pair: PairInfo, side: str, volume: float, *, closed: bool) -> str | None:
+        """The txid of the order Kraken holds under our ``cl_ord_id`` (``OpenOrders``, then, after an
+        ambiguous failure, ``ClosedOrders``: a market order may be filled already), when it is the order we
+        meant (same pair, side and volume); else ``None``. A failed look-up is "not found"."""
+        for call, key in (("OpenOrders", "open"), ("ClosedOrders", "closed")):
+            if call == "ClosedOrders" and not closed:
+                break
+            try:
+                res = self.rest.private(call, {"cl_ord_id": cl}) or {}
+            except KrakenError:
+                continue
+            for txid, o in (res.get(key) or {}).items():
+                d = o.get("descr") or {}
+                same = (str(o.get("cl_ord_id") or cl) == cl and d.get("type") == side
+                        and str(d.get("pair", "")) in (pair.key, pair.altname, pair.wsname)
+                        and abs(float(_dec(o.get("vol"))) - volume) <= 1e-9 * max(1.0, volume))
+                if same:
+                    return str(txid)
+        return None
 
     def place(self, request: OrderRequest) -> None:
         t = self.now()
@@ -811,11 +926,23 @@ class KrakenAdapter:
                 del self._working[w.client_id]
                 self._final(Canceled(w.client_id, reason or "time in force elapsed", True, t))
 
+    def _halt_on_refusal(self, exc: KrakenError) -> bool:
+        """A read Kraken refuses for the key (invalid key or signature, no permission, 401/403: revoked or
+        restricted in mid-session) is not worth another request every poll: the session stops (one
+        ``Connection`` message, then every order is refused as "not connected") until ``connect`` succeeds again."""
+        if not exc.refused() or not self._connected:
+            return False
+        self._connected = False
+        self._queue.append(Connection(False, f"Kraken refused the key ({'; '.join(exc.errors)[:120]}); the session is "
+                                             "stopped: check the key, then reconnect", exc.status, self.now()))
+        return True
+
     def drain(self) -> list:
         try:
             self.poll()
         except KrakenError as exc:
-            self._queue.append(Notice(f"poll failed: {exc}", 0, "", self.now()))
+            if not self._halt_on_refusal(exc):
+                self._queue.append(Notice(f"poll failed: {exc}", 0, "", self.now()))
         out = list(self._queue)
         self._queue.clear()
         return out
@@ -831,7 +958,8 @@ class KrakenAdapter:
         try:
             bal = self.balances()
         except KrakenError as exc:
-            self._queue.append(Connection(False, str(exc), 0, t))
+            if not self._halt_on_refusal(exc):
+                self._queue.append(Connection(False, str(exc), 0, t))
             return AccountSnapshot(None, None, self.quote, time=t)
         quote_asset = self.pairs.quote_asset(self.quote)
         cash = bal.get(quote_asset, (0.0, 0.0))[0]
@@ -876,11 +1004,26 @@ class KrakenAdapter:
                 return p
         return None
 
+    def _history(self, start: int) -> dict:
+        """Every trade since ``start`` (``TradesHistory`` gives 50 a page: the cursor of each answer is followed,
+        or a busy account's resync would stop at the first fifty)."""
+        trades: dict = {}
+        cursor = None
+        for _ in range(200):
+            params = {"start": start, "with_cursor": True}
+            if cursor:
+                params["cursor"] = cursor
+            res = self.rest.private("TradesHistory", params) or {}
+            trades.update(res.get("trades") or {})
+            cursor = (res.get("cursor") or {}).get("next")
+            if not cursor:
+                break
+        return trades
+
     def _missed_executions(self) -> list[Execution]:
         """Our executions since ``since`` (``TradesHistory``), tied to our orders through
         their ``cl_ord_id`` (``QueryOrders``)."""
-        res = self.rest.private("TradesHistory", {"start": int(self.since // 1_000_000_000)}) or {}
-        trades = res.get("trades") or {}
+        trades = self._history(int(self.since // 1_000_000_000))
         known = {w.txid: w.client_id for w in self._working.values()}
         unknown = sorted({str(t.get("ordertxid", "")) for t in trades.values()} - set(known) - {""})
         for i in range(0, len(unknown), 50):
