@@ -30,6 +30,7 @@ only when a user has run it on a paper or sandbox account and reported back.
 | Tastytrade | `tastytrade` | tested on fixtures, **not proven in real** | sandbox (`api.cert.tastyworks.com`) | none | [Tastytrade](brokers/tastytrade.md) |
 | Bitfinex (exchange wallet) | `bitfinex` | tested on fixtures, **not proven in real** | a paper-trading sub-account (the guard is on the key: `PPT_ENABLED`) | none | [Bitfinex](brokers/bitfinex.md) |
 | dYdX v4 (perpetuals) | `dydx` | tested on fixtures, **not proven in real**; signing through an `OrderNode` you supply | testnet indexer | none | [dYdX](brokers/dydx.md) |
+| OANDA (forex, v20) | `oanda` | tested on fixtures, validated against the published description and a simulated server, **not proven in real** | fxTrade Practice (`api-fxpractice.oanda.com`) | none | [OANDA](brokers/oanda.md) |
 | Charles Schwab | none | **not written: documentation not obtained** (the Trader API specification is given only to a logged-in developer account) | | | below |
 | TradeStation | `tradestation` | tested on fixtures, **not proven in real** | SIM (`sim-api.tradestation.com`) | none | [TradeStation](brokers/tradestation.md) |
 | Webull | `webull` | tested on fixtures, **not proven in real** (the signature is checked on the documentation's worked example) | test environment (`api.sandbox.webull.com`) | none | [Webull](brokers/webull.md) |

@@ -1,0 +1,31 @@
+{
+ "_source": "hand-written from the Get Account Summary example of developer.oanda.com/rest-live-v20/account-ep (values changed, account id invented)",
+ "account": {
+  "NAV": "43650.78835",
+  "alias": "Practice",
+  "balance": "43650.78835",
+  "createdByUserID": 1234567,
+  "createdTime": "2015-08-12T18:21:00.697504698Z",
+  "currency": "CHF",
+  "hedgingEnabled": false,
+  "id": "101-004-1234567-001",
+  "lastTransactionID": "6356",
+  "marginAvailable": "43650.78835",
+  "marginCloseoutMarginUsed": "0.00000",
+  "marginCloseoutNAV": "43650.78835",
+  "marginCloseoutPercent": "0.00000",
+  "marginCloseoutPositionValue": "0.00000",
+  "marginCloseoutUnrealizedPL": "0.00000",
+  "marginRate": "0.02",
+  "marginUsed": "0.00000",
+  "openPositionCount": 0,
+  "openTradeCount": 0,
+  "pendingOrderCount": 0,
+  "pl": "-56034.41199",
+  "positionValue": "0.00000",
+  "resettablePL": "-56034.41199",
+  "unrealizedPL": "0.00000",
+  "withdrawalLimit": "43650.78835"
+ },
+ "lastTransactionID": "6356"
+}

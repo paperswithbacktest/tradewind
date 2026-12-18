@@ -1,0 +1,22 @@
+{
+ "_source": "hand-written: a 400 on Create Order carries an orderRejectTransaction with a rejectReason and the human errorMessage (order-ep: HTTP 400 schema); the wording of the message is invented",
+ "errorCode": "INSUFFICIENT_MARGIN",
+ "errorMessage": "Order rejected: insufficient margin to open the position",
+ "lastTransactionID": "6370",
+ "orderRejectTransaction": {
+  "accountID": "101-004-1234567-001",
+  "batchID": "6370",
+  "id": "6370",
+  "instrument": "EUR_USD",
+  "reason": "CLIENT_ORDER",
+  "rejectReason": "INSUFFICIENT_MARGIN",
+  "time": "2016-06-22T18:41:29.264030555Z",
+  "timeInForce": "FOK",
+  "type": "MARKET_ORDER_REJECT",
+  "units": "100",
+  "userID": 1234567
+ },
+ "relatedTransactionIDs": [
+  "6370"
+ ]
+}

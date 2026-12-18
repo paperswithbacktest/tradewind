@@ -1,0 +1,90 @@
+{
+ "_source": "hand-written from the Get Account Instruments example of developer.oanda.com/rest-live-v20/account-ep (field names and shapes; a few instruments, values plausible not recorded)",
+ "instruments": [
+  {
+   "displayName": "EUR/USD",
+   "displayPrecision": 5,
+   "marginRate": "0.05",
+   "maximumOrderUnits": "100000000",
+   "maximumPositionSize": "0",
+   "maximumTrailingStopDistance": "100.000",
+   "minimumTradeSize": "1",
+   "minimumTrailingStopDistance": "0.050",
+   "name": "EUR_USD",
+   "pipLocation": -4,
+   "tradeUnitsPrecision": 0,
+   "type": "CURRENCY"
+  },
+  {
+   "displayName": "USD/JPY",
+   "displayPrecision": 3,
+   "marginRate": "0.05",
+   "maximumOrderUnits": "100000000",
+   "maximumPositionSize": "0",
+   "maximumTrailingStopDistance": "100.000",
+   "minimumTradeSize": "1",
+   "minimumTrailingStopDistance": "0.050",
+   "name": "USD_JPY",
+   "pipLocation": -2,
+   "tradeUnitsPrecision": 0,
+   "type": "CURRENCY"
+  },
+  {
+   "displayName": "GBP/USD",
+   "displayPrecision": 5,
+   "marginRate": "0.05",
+   "maximumOrderUnits": "100000000",
+   "maximumPositionSize": "0",
+   "maximumTrailingStopDistance": "100.000",
+   "minimumTradeSize": "1",
+   "minimumTrailingStopDistance": "0.050",
+   "name": "GBP_USD",
+   "pipLocation": -4,
+   "tradeUnitsPrecision": 0,
+   "type": "CURRENCY"
+  },
+  {
+   "displayName": "USD/THB",
+   "displayPrecision": 3,
+   "marginRate": "0.05",
+   "maximumOrderUnits": "100000000",
+   "maximumPositionSize": "0",
+   "maximumTrailingStopDistance": "100.000",
+   "minimumTradeSize": "1",
+   "minimumTrailingStopDistance": "0.050",
+   "name": "USD_THB",
+   "pipLocation": -2,
+   "tradeUnitsPrecision": 0,
+   "type": "CURRENCY"
+  },
+  {
+   "displayName": "Gold",
+   "displayPrecision": 3,
+   "marginRate": "0.05",
+   "maximumOrderUnits": "50000",
+   "maximumPositionSize": "0",
+   "maximumTrailingStopDistance": "100.000",
+   "minimumTradeSize": "0.1",
+   "minimumTrailingStopDistance": "0.050",
+   "name": "XAU_USD",
+   "pipLocation": -2,
+   "tradeUnitsPrecision": 1,
+   "type": "METAL"
+  },
+  {
+   "displayName": "EUR/GBP",
+   "displayPrecision": 5,
+   "marginRate": "0.05",
+   "maximumOrderUnits": "100000000",
+   "maximumPositionSize": "0",
+   "maximumTrailingStopDistance": "100.000",
+   "minimumTradeSize": "1",
+   "minimumTrailingStopDistance": "0.050",
+   "name": "EUR_GBP",
+   "pipLocation": -4,
+   "tradeUnitsPrecision": 0,
+   "type": "CURRENCY"
+  }
+ ],
+ "lastTransactionID": "6356"
+}

@@ -1,0 +1,51 @@
+{
+ "_source": "hand-written from the List open Positions example of developer.oanda.com/rest-live-v20/position-ep",
+ "lastTransactionID": "6387",
+ "positions": [
+  {
+   "instrument": "EUR_USD",
+   "long": {
+    "averagePrice": "1.13032",
+    "pl": "-54344.85056",
+    "resettablePL": "-54344.85056",
+    "tradeIDs": [
+     "6383",
+     "6385"
+    ],
+    "units": "350",
+    "unrealizedPL": "-0.04700"
+   },
+   "pl": "-54300.44169",
+   "resettablePL": "-54300.44169",
+   "short": {
+    "pl": "44.40887",
+    "resettablePL": "44.40887",
+    "units": "0",
+    "unrealizedPL": "0.00000"
+   },
+   "unrealizedPL": "-0.04700"
+  },
+  {
+   "instrument": "USD_CAD",
+   "long": {
+    "pl": "-483.91941",
+    "resettablePL": "-483.91941",
+    "units": "0",
+    "unrealizedPL": "0.00000"
+   },
+   "pl": "-486.16662",
+   "resettablePL": "-486.16662",
+   "short": {
+    "averagePrice": "1.28241",
+    "pl": "-2.24721",
+    "resettablePL": "-2.24721",
+    "tradeIDs": [
+     "6387"
+    ],
+    "units": "-600",
+    "unrealizedPL": "-0.08525"
+   },
+   "unrealizedPL": "-0.08525"
+  }
+ ]
+}

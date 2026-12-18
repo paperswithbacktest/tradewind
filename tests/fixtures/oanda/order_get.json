@@ -1,0 +1,17 @@
+{
+ "_source": "hand-written from the Get Order example of developer.oanda.com/rest-live-v20/order-ep",
+ "lastTransactionID": "6375",
+ "order": {
+  "createTime": "2016-06-22T18:41:29.285982286Z",
+  "id": "6372",
+  "instrument": "USD_CAD",
+  "partialFill": "DEFAULT_FILL",
+  "positionFill": "POSITION_DEFAULT",
+  "price": "1.50000",
+  "state": "PENDING",
+  "timeInForce": "GTC",
+  "triggerCondition": "TRIGGER_DEFAULT",
+  "type": "LIMIT",
+  "units": "-1000"
+ }
+}
