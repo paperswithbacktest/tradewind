@@ -166,6 +166,30 @@ strategy runs end to end, every order is journalled and checked, and nothing tra
 
 The mode is printed and journalled at `connect` (`adapter.mode`).
 
+## Checked without an account
+
+The adapter is checked against the OpenAPI file Kraken publishes (`docs.kraken.com/openapi/spot-rest.yaml`)
+and its authentication and rate-limit guides, without a key: every request it builds and every answer of its
+tests is validated by the file (the form-encoded bodies, which Kraken documents next to JSON, are read back as
+the JSON object they stand for), and it runs against a simulated server built from them over a real HTTP stack
+(`tests/test_spec_kraken.py`, `tests/test_sim_kraken.py`). What that checked, and what it changed:
+
+- an order whose answer did not come (a time-out, a cut body, a 5xx page) or whose `cl_ord_id` Kraken already
+  holds is looked up by that id (`OpenOrders`, then `ClosedOrders`) and acknowledged when it is the same order;
+  it is never reported rejected while it may be live, and never resent (`UNCONFIRMED` when it is not found);
+- a `W...` entry of the answer's `error` list is a warning, not a refusal of the call;
+- `EService: Throttled: <timestamp>` waits for that timestamp, a 429, a 408 and a 5xx on a read are asked
+  again (`Retry-After` read), and the guide's spelling with a space after the colon is understood;
+- a key Kraken refuses in the middle of a session (invalid key or signature, permission denied, 401/403) stops
+  it with one `Connection` message instead of a failed request at every poll;
+- the resync reads every page of `TradesHistory` (50 a page, by cursor);
+- a buy limit is rounded down to the tick and a sell limit up; the volume keeps float noise out of the lot;
+- redirects are never followed (the key headers would follow them).
+
+What no specification settles (the wording of a duplicate `cl_ord_id` refusal, the real rate limits, the order
+and timing of states, margin) is listed in the validation report; a validation-mode session on your own key
+settles the rest.
+
 ## Journal, replay and resume
 
 Every session writes an append-only JSONL journal: a header with each feed's warm-up

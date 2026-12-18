@@ -42,6 +42,8 @@ interface may change.
 
 ::: tradewind.live.tastytrade
 
+::: tradewind.live.oanda
+
 ::: tradewind.live.bitfinex
 
 ::: tradewind.live.dydx

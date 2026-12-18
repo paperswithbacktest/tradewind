@@ -341,7 +341,7 @@ def test_order_mapping():
                  "oflags": "fciq", "cl_ord_id": cl, "validate": True}
     f = order_fields(OrderRequest("x", "BTC", -0.5, "LMT", limit_price=95000.04, tif="DAY"), btc, cl_ord=cl,
                      validate=False, now_ns=now)
-    assert (f["type"], f["ordertype"], f["price"], f["timeinforce"]) == ("sell", "limit", "95000.0", "GTD")
+    assert (f["type"], f["ordertype"], f["price"], f["timeinforce"]) == ("sell", "limit", "95000.1", "GTD")      # a sell limit goes up, never below the price given
     assert f["expiretm"] == str(int(pd.Timestamp("2026-11-21").timestamp())) and "validate" not in f
     f = order_fields(OrderRequest("x", "BTC", -0.5, "STP LMT", limit_price=80000, stop_price=81000, tif="GTC"),
                      btc, cl_ord=cl, validate=False, now_ns=now)

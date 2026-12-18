@@ -132,6 +132,7 @@ nav:
       - Coinbase Advanced Trade (spot): brokers/coinbase.md
       - Bybit spot (testnet): brokers/bybit.md
       - Tastytrade (sandbox): brokers/tastytrade.md
+      - OANDA (fxTrade Practice): brokers/oanda.md
       - Bitfinex (paper sub-account): brokers/bitfinex.md
       - dYdX v4 (testnet, your signer): brokers/dydx.md
       - TradeStation (SIM): brokers/tradestation.md

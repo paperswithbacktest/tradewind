@@ -1,8 +1,14 @@
 {
-  "_source": "docs.kraken.com/api/docs/rest-api/get-extended-balance: the documentation's example response",
+  "_source": "docs.kraken.com/api-reference/account-data/get-extended-balance: the documentation's example response (amounts are strings in the published OpenAPI file; they were numbers here until the file was read, 2026-12-18)",
   "error": [],
   "result": {
-    "ZUSD": {"balance": 25435.21, "hold_trade": 8249.76},
-    "XXBT": {"balance": 1.2435, "hold_trade": 0.8423}
+    "ZUSD": {
+      "balance": "25435.21",
+      "hold_trade": "8249.76"
+    },
+    "XXBT": {
+      "balance": "1.2435",
+      "hold_trade": "0.8423"
+    }
   }
 }

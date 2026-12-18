@@ -430,8 +430,8 @@ class RestClient:
 
 def _detail(data: Mapping) -> str:
     """The human text of an error body, whichever way the broker words it: ``message``,
-    ``msg``, ``error``, ``fault.faultstring`` or ``errors.error`` (a string or a list)."""
-    for key in ("message", "msg", "error"):
+    ``msg``, ``errorMessage`` (OANDA), ``error``, ``fault.faultstring`` or ``errors.error`` (a string or a list)."""
+    for key in ("message", "msg", "errorMessage", "error"):
         if isinstance(data.get(key), str) and data[key]:
             return data[key]
     nested = data.get("error")

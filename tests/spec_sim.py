@@ -32,8 +32,9 @@ class Fault:
     """One misbehaviour, applied to the next matching request.
 
     ``kind``: ``status`` (answer ``status`` with ``body``/``headers`` instead), ``delay``
-    (sleep ``seconds`` before answering), ``truncate`` (promise a longer body than is sent, then
-    close), ``drop`` (process the request, then close without answering), ``drop_before``
+    (sleep ``seconds`` before answering), ``late`` (process the request, then sleep ``seconds`` before
+    answering: the client's time-out fires with the order taken), ``truncate`` (promise a longer body than is
+    sent, then close), ``drop`` (process the request, then close without answering), ``drop_before``
     (close without processing)."""
 
     def __init__(self, kind: str, *, match: str = "", method: str = "", status: int = 500, body: str = "{}",
@@ -85,6 +86,8 @@ class SimServer:
                     time.sleep(fault.seconds)
                 with server._lock:
                     status, rh, text = server.sim.handle(method, parts.path, query, headers, body)
+                if fault is not None and fault.kind == "late":
+                    time.sleep(fault.seconds)
                 if fault is not None and fault.kind == "drop":
                     self.close_connection = True
                     self.connection.shutdown(socket.SHUT_RDWR)
@@ -133,9 +136,9 @@ class SimServer:
     def inject(self, fault: Fault) -> None:
         self.faults.append(fault)
 
-    def transport(self):
-        """The adapter's urllib transport, pointed at this server."""
-        return rewriting_transport(self.port)
+    def transport(self, inner=None):
+        """The adapter's urllib transport (or ``inner``), pointed at this server."""
+        return rewriting_transport(self.port) if inner is None else rewriting_transport(self.port, inner)
 
     def requests(self, method: str = "", path: str = "") -> list[dict]:
         return [r for r in self.log if (not method or r["method"] == method.upper()) and path in r["path"]]

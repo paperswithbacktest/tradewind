@@ -1,0 +1,24 @@
+{
+ "_source": "hand-written from the Create Order example (limit order with stop loss on fill) of developer.oanda.com/rest-live-v20/order-ep, without the on-fill orders",
+ "lastTransactionID": "648",
+ "orderCreateTransaction": {
+  "accountID": "101-004-1234567-001",
+  "batchID": "648",
+  "id": "648",
+  "instrument": "USD_CAD",
+  "partialFill": "DEFAULT",
+  "positionFill": "DEFAULT",
+  "price": "1.50000",
+  "reason": "CLIENT_ORDER",
+  "requestID": "24396246169449238",
+  "time": "2018-03-20T13:04:11.452215503Z",
+  "timeInForce": "GTC",
+  "triggerCondition": "DEFAULT",
+  "type": "LIMIT_ORDER",
+  "units": "-1000",
+  "userID": 1234567
+ },
+ "relatedTransactionIDs": [
+  "648"
+ ]
+}
