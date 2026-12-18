@@ -148,8 +148,8 @@ def quantity_text(qty: float) -> str:
     they are here, and the quantity the adapter counts is the one the broker holds)."""
     try:
         q = _fixed(abs(qty)).quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
-    except InvalidOperation:                      # more digits than a decimal context holds (1e22): not a quantity
-        raise ValueError(f"a quantity of {qty:g} is not one Alpaca could take") from None
+    except (InvalidOperation, OverflowError):                      # more digits than a decimal context holds (1e22): not a quantity
+        raise ValueError(f"a quantity of {str(qty)[:30]} is not one Alpaca could take") from None
     if q <= 0:
         raise ValueError(f"a quantity of {qty:g} is below the 9 decimals Alpaca keeps")
     return _plain(q)
@@ -174,7 +174,7 @@ def price_text(price: float, what: str, crypto: bool, side: str | None = None) -
     try:
         nearest = exact.quantize(tick, rounding=ROUND_HALF_UP)
     except InvalidOperation:                      # 1e30: more digits than a decimal context holds
-        raise ValueError(f"the {what} {price:g} is not a price Alpaca could take") from None
+        raise ValueError(f"the {what} {str(price)[:30]} is not a price Alpaca could take") from None
     if side is None or abs(nearest - exact) <= exact * Decimal("1e-12"):
         p = nearest
     else:

@@ -108,3 +108,19 @@ def test_fractional_sizing_never_spends_more_than_the_cash(cash, px, decimals):
     size = scheme.getsize(px, cash)
     assert size >= 0 and size * px <= cash * (1 + 1e-12)
     assert abs(size * 10**decimals - round(size * 10**decimals)) < 1e-6 * max(1.0, size * 10**decimals) or size * 10**decimals > 2**50
+
+
+def test_a_limit_or_stop_order_without_its_price_is_a_value_error_not_a_type_error():
+    pair = PairInfo("XXBTZUSD", "XBTUSD", "XBT/USD", "XXBT", "ZUSD", 8, 1, 5, 0.0001, 0.5, 0.1)
+    for otype, kw in (("LMT", {}), ("STP", {}), ("STP LMT", {"stop_price": 1.0}), ("STP LMT", {"limit_price": 1.0})):
+        with pytest.raises(ValueError):
+            order_fields(OrderRequest("c", "BTC", 1.0, otype, **kw), pair, cl_ord="twabc", validate=False, now_ns=0)
+
+
+def test_an_int_past_a_float_is_refused_not_an_overflow():
+    pair = PairInfo("XXBTZUSD", "XBTUSD", "XBT/USD", "XXBT", "ZUSD", 8, 1, 5, 0.0001, 0.5, 0.1)
+    assert pair.round_volume(10**400) == 0.0
+    with pytest.raises(ValueError):
+        pair.fmt_volume(10**400)
+    with pytest.raises(ValueError):
+        pair.fmt_price(10**400, "buy")

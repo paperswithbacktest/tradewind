@@ -155,12 +155,12 @@ def units_text(quantity: float, info: InstrumentInfo) -> str:
     """The signed ``units`` string: cut toward zero to ``tradeUnitsPrecision`` (more decimals are
     ``UNITS_PRECISION_EXCEEDED``), a plain decimal, a minus sign for a sale, never an exponent.
     ``ValueError`` below the minimum trade size or above the maximum order size."""
-    if not isinstance(quantity, (int, float)) or not math.isfinite(quantity):
-        raise ValueError(f"{quantity!r} is not a quantity")
     try:
+        if not isinstance(quantity, (int, float)) or not math.isfinite(quantity):
+            raise ValueError(f"{quantity!r} is not a quantity")
         q = _fixed(abs(quantity)).quantize(Decimal(1).scaleb(-info.units_precision), rounding=ROUND_DOWN)
-    except InvalidOperation:                    # more digits than a decimal context holds: not a quantity
-        raise ValueError(f"{quantity:g} units of {info.name} is not a quantity OANDA could take") from None
+    except (InvalidOperation, OverflowError):                    # more digits than a decimal context holds: not a quantity
+        raise ValueError(f"{str(quantity)[:30]} units of {info.name} is not a quantity OANDA could take") from None
     if q <= 0 or q < info.minimum_units:
         raise ValueError(f"{abs(quantity):g} units of {info.name} is under the minimum trade size "
                          f"{info.minimum_units} (units precision {info.units_precision})")
@@ -175,19 +175,22 @@ def price_text(price: float, info: InstrumentInfo, what: str, side: str | None =
     prudent one for a limit: a buy limit goes **down** and a sell limit **up**, so the order never reaches
     past the price the strategy gave; ``side=None`` (a stop price) goes to the nearest. Float noise below
     12 significant digits is not a price (``1.1000000000000001`` is ``1.1``). A plain decimal."""
-    if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
-        raise ValueError(f"the {what} must be a positive finite number")
-    exact = _fixed(price)
+    try:
+        if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
+            raise ValueError(f"the {what} must be a positive finite number")
+        exact = _fixed(price)
+    except OverflowError:                              # an int past a float
+        raise ValueError(f"the {what} must be a positive finite number") from None
     tick = Decimal(1).scaleb(-info.display_precision)
     try:
         if side is None:
             p = exact.quantize(tick, rounding=ROUND_HALF_UP)
         else:
             p = exact.quantize(tick, rounding=ROUND_DOWN if side == "buy" else ROUND_CEILING)
-    except InvalidOperation:
-        raise ValueError(f"the {what} {price:g} is not a price OANDA could take") from None
+    except (InvalidOperation, OverflowError):
+        raise ValueError(f"the {what} {str(price)[:30]} is not a price OANDA could take") from None
     if p <= 0:
-        raise ValueError(f"the {what} {price:g} rounds to nothing at {info.name}'s precision")
+        raise ValueError(f"the {what} {str(price)[:30]} rounds to nothing at {info.name}'s precision")
     return _plain(p)
 
 
@@ -462,17 +465,31 @@ class OandaAdapter(RestBrokerAdapter):
             elif o.get("priceBound"):
                 order["priceBound"] = str(o["priceBound"])
         self._replaced += 1
-        token = f"{self.token_of(client_id)}.r{self._replaced}"
+        token = self.token_of(f"{client_id}.r{self._replaced}.{self.now() // 1_000_000_000}")   # unique across sessions
         order["clientExtensions"] = {"id": token}
         self.remember(token, client_id)
-        answer = self.rest.request("PUT", f"{self._acct}/orders/{urllib.parse.quote(w.broker_id, safe='')}",
-                                   json_body={"order": order}, idempotent=False) or {}   # type: ignore[union-attr]
-        created = answer.get("orderCreateTransaction") or {}
-        new_id = _tx_id(created.get("id"))
+        new_id = ""
+        try:
+            answer = self.rest.request("PUT", f"{self._acct}/orders/{urllib.parse.quote(w.broker_id, safe='')}",
+                                       json_body={"order": order}, idempotent=False) or {}   # type: ignore[union-attr]
+            new_id = _tx_id((answer.get("orderCreateTransaction") or {}).get("id"))
+        except RestError as exc:
+            if 400 <= exc.status < 500 and exc.status != 408:        # refused: the old order is untouched
+                raise
         if not new_id:
-            raise RestError("OANDA answered a replacement without an order id", 0)
+            # an answer that did not come: the old order may be cancelled and the new one live. Read it back by
+            # its client id before concluding; never put the PUT again.
+            try:
+                got = self.rest.get(f"{self._acct}/orders/@{urllib.parse.quote(token, safe='')}")   # type: ignore[union-attr]
+            except RestError:
+                got = None
+            o = (got or {}).get("order") if isinstance(got, Mapping) else None
+            if not isinstance(o, Mapping) or not o.get("id"):
+                raise RestError(f"UNCONFIRMED: the replacement of {client_id} got no answer and was not found; the "
+                                "old order may be cancelled and the new one live: check the account", 0)
+            new_id = _tx_id(o["id"])
         w.broker_id = new_id
-        w.quantity = _num(created.get("units") or order["units"])
+        w.quantity = _num(order["units"])
         return new_id
 
     # -- reading orders and fills ------------------------------------------------------------
@@ -564,7 +581,7 @@ class OandaAdapter(RestBrokerAdapter):
                 self._note(w.broker_id, self._fill(tx, w.client_id))
         if self._cursor:
             page = self.rest.get(f"{self._acct}/transactions/sinceid",                  # type: ignore[union-attr]
-                                 {"id": self._cursor, "type": ORDER_FILL}) or {}
+                                 {"id": self._cursor}) or {}               # ``type`` is not a parameter of sinceid
             for t in page.get("transactions") or []:
                 if isinstance(t, Mapping) and _tx_id(t.get("orderID")) in by_order:
                     self._note(_tx_id(t["orderID"]), self._fill_of(t, by_order[_tx_id(t["orderID"])]))

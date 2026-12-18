@@ -747,3 +747,59 @@ def test_a_rest_error_message_never_holds_the_token_or_the_account():
     with pytest.raises(RestError) as ei:
         h.adapter.rest.get("/v3/accounts/" + ACCOUNT + "/summary")
     assert TOKEN not in str(ei.value) and ACCOUNT not in str(ei.value)
+
+
+def _lose_the_answer_of_the_replacement(h, taken):
+    """The PUT that replaces an order: the venue takes it (or not) and the connection resets."""
+    t = h.venue.transport
+
+    def transport(m, u, hd, b, to):
+        if m == "PUT" and not u.endswith("/cancel"):
+            if taken:
+                t(m, u, hd, b, to)
+            raise OSError("connection reset by peer")
+        return t(m, u, hd, b, to)
+
+    h.adapter.rest.transport = transport
+
+
+class TestTriggeredAndReplace:
+    def test_a_triggered_order_is_still_working_not_filled_or_cancelled(self):
+        h = adapter_for()
+        h.adapter.place(req())
+        drain_all(h.adapter)
+        h.venue.by_ext("c-1")["state"] = "TRIGGERED"
+        out = drain_all(h.adapter, 9)                          # past the polls a FILLED order without fills waits
+        assert not of_type(out, Execution) and not of_type(out, Canceled) and not of_type(out, Rejected)
+        assert "c-1" in h.adapter._working
+
+    def test_replace_after_a_lost_answer_follows_the_new_order(self):
+        h = adapter_for()
+        h.adapter.place(req(quantity=1000.0))
+        drain_all(h.adapter)
+        _lose_the_answer_of_the_replacement(h, taken=True)
+        new_id = h.adapter.replace("c-1", limit_price=1.0995)
+        assert h.adapter._working["c-1"].broker_id == new_id and h.venue.orders[new_id]["state"] == "PENDING"
+        assert len(h.venue.posted) == 2                       # the order, then the PUT once: never again
+
+    def test_replace_that_was_not_taken_says_unconfirmed(self):
+        h = adapter_for()
+        h.adapter.place(req(quantity=1000.0))
+        drain_all(h.adapter)
+        _lose_the_answer_of_the_replacement(h, taken=False)
+        with pytest.raises(RestError, match="UNCONFIRMED"):
+            h.adapter.replace("c-1", limit_price=1.0995)
+        assert h.venue.orders[h.adapter._working["c-1"].broker_id]["state"] == "PENDING"
+
+    def test_a_new_session_never_reuses_a_replacement_id(self):
+        import time
+
+        h = adapter_for()
+        h.adapter.place(req(client_id="twa-1"))
+        drain_all(h.adapter)
+        h.adapter.replace("twa-1", limit_price=1.05)
+        h.adapter._replaced = 0                               # a new session: the counter restarts at 1
+        h.adapter._clock_ns = lambda: time.time_ns() + 5 * 10**9
+        h.adapter.replace("twa-1", limit_price=1.06)
+        ids = [o["clientExtensions"]["id"] for o in h.venue.orders.values()]
+        assert len(ids) == 3 and len(set(ids)) == 3

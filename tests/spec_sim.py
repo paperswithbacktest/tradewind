@@ -136,9 +136,9 @@ class SimServer:
     def inject(self, fault: Fault) -> None:
         self.faults.append(fault)
 
-    def transport(self):
-        """The adapter's urllib transport, pointed at this server."""
-        return rewriting_transport(self.port)
+    def transport(self, inner=None):
+        """The adapter's urllib transport (or ``inner``), pointed at this server."""
+        return rewriting_transport(self.port) if inner is None else rewriting_transport(self.port, inner)
 
     def requests(self, method: str = "", path: str = "") -> list[dict]:
         return [r for r in self.log if (not method or r["method"] == method.upper()) and path in r["path"]]

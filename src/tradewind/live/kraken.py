@@ -83,6 +83,8 @@ RETRYABLE = ("EAPI:Rate limit exceeded", "EService:Throttled", "EService:Unavail
 REFUSED = ("EAPI:Invalid key", "EAPI:Invalid signature", "EGeneral:Permission denied")
 #: the longest wait a throttling answer can make us sit (seconds)
 MAX_WAIT = 60.0
+#: pages of ``TradesHistory`` (50 trades each) a resync reads before it says it stopped
+MAX_PAGES = 200
 
 DEFAULT_TAKER_FEE = 0.004            # the entry tier; AssetPairs' fee tables are deprecated
 DAY_NS = 86_400 * 1_000_000_000
@@ -242,8 +244,12 @@ class KrakenError(AdapterError):
         return any(_squash(e).startswith(REFUSED) for e in self.errors) or self.status in (401, 403)
 
 
-#: the shared transport (redirects are never followed: the key would go wherever ``Location`` points)
-urllib_transport = _https
+def urllib_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> tuple[int, str]:
+    """One HTTPS request, ``(status, text)`` as in 0.2.1 (redirects are never followed: the key would go
+    wherever ``Location`` points). ``KrakenREST`` itself defaults to the shared transport, which also returns
+    the headers (``Retry-After``)."""
+    resp = _https(method, url, headers, body, timeout)
+    return resp.status, resp.text
 
 
 def _form(value) -> str:
@@ -283,7 +289,7 @@ class KrakenREST:
             raise ValueError(f"tier is one of {sorted(TIERS)}")
         self.credentials = credentials
         self.base_url = base_url.rstrip("/")
-        self.transport = transport or urllib_transport
+        self.transport = transport or _https
         self.timeout = float(timeout)
         self.counter = CallCounter(*TIERS[tier], now=now, sleep=sleep)
         self.public_interval = float(public_interval)
@@ -316,7 +322,8 @@ class KrakenREST:
                 m = re.fullmatch(r"EService:Throttled:(\d+)", _squash(e))
                 if m is not None:
                     wait = max(1.0, float(m.group(1)) - self._clock())
-            raise KrakenError(errors, method, status, retry_after=wait)
+            # a 5xx or 408 whatever its body (EService:Unavailable...): Kraken may have taken the order first
+            raise KrakenError(errors, method, status, ambiguous=status >= 500 or status == 408, retry_after=wait)
         if status >= 400:
             raise KrakenError([f"HTTP {status}"], method, status, ambiguous=status >= 500 or status == 408,
                               retry_after=wait)
@@ -422,28 +429,34 @@ class PairInfo:
     def round_volume(self, quantity: float) -> float:
         """``quantity`` cut toward zero to ``lot_decimals`` (sign kept). Float noise below 12 significant
         digits is not a missing lot (``99.99999999999999`` is ``100``)."""
-        if not math.isfinite(quantity):
-            return 0.0
         step = Decimal(1).scaleb(-self.lot_decimals)
         try:
+            if not math.isfinite(quantity):
+                return 0.0
             v = Decimal(f"{abs(quantity):.12g}").quantize(step, rounding=ROUND_DOWN)
-        except InvalidOperation:                       # more digits than a decimal context holds
+        except (InvalidOperation, OverflowError):      # more digits than a decimal context holds, an int past a float
             return 0.0
         return math.copysign(float(v), quantity) if v else 0.0
 
     def fmt_volume(self, quantity: float) -> str:
         """The ``volume`` text: ``lot_decimals`` decimals, a plain decimal."""
         step = Decimal(1).scaleb(-self.lot_decimals)
-        return format(Decimal(f"{abs(quantity):.12g}").quantize(step, rounding=ROUND_DOWN), "f")
+        try:
+            return format(Decimal(f"{abs(quantity):.12g}").quantize(step, rounding=ROUND_DOWN), "f")
+        except (InvalidOperation, OverflowError):
+            raise ValueError(f"{str(quantity)[:30]} is not a volume Kraken could take") from None
 
     def fmt_price(self, price: float, side: str | None = None) -> str:
         """A price on the pair's ``tick_size`` (and ``pair_decimals``): Kraken refuses more precision. **Once**,
         in the prudent direction for a limit: a buy limit goes down and a sell limit up (``side``), so the
         order never reaches past the price given; ``side=None`` (a trigger price) goes to the nearest.
         ``ValueError`` for a price that is not positive or that rounds to nothing."""
-        if not math.isfinite(price) or price <= 0:
-            raise ValueError("a price must be a positive finite number")
-        exact = Decimal(f"{price:.12g}")
+        try:
+            if not math.isfinite(price) or price <= 0:
+                raise ValueError("a price must be a positive finite number")
+            exact = Decimal(f"{price:.12g}")
+        except OverflowError:                          # an int past a float
+            raise ValueError("a price must be a positive finite number") from None
         step = max(_dec(self.tick_size) if self.tick_size > 0 else Decimal(0), Decimal(1).scaleb(-self.pair_decimals))
         rounding = ROUND_HALF_UP if side is None else ROUND_DOWN if side == "buy" else ROUND_CEILING
         try:
@@ -452,7 +465,7 @@ class PairInfo:
                 raise ValueError(f"the price {price:g} rounds to nothing at {self.altname}'s price increment {step}")
             return format(p.quantize(Decimal(1).scaleb(-self.pair_decimals), rounding=rounding), "f")
         except InvalidOperation:                       # more digits than a decimal context holds (1e27)
-            raise ValueError(f"{price:g} is not a price Kraken could take") from None
+            raise ValueError(f"{str(price)[:30]} is not a price Kraken could take") from None
 
     def minimum_refusal(self, volume: float, price: float | None) -> str:
         v = abs(volume)
@@ -639,6 +652,7 @@ class KrakenAdapter:
         self._reported: set[str] = set()
         self._seen_trades: set[str] = set()
         self._last_poll = -math.inf
+        self.history_truncated = False
         self.validated: list[dict] = []                # what validation mode checked
         self.ignored_balances: dict[str, float] = {}   # staked / rewards balances
         self._load_state()
@@ -1009,7 +1023,8 @@ class KrakenAdapter:
         or a busy account's resync would stop at the first fifty)."""
         trades: dict = {}
         cursor = None
-        for _ in range(200):
+        self.history_truncated = False
+        for _ in range(MAX_PAGES):
             params = {"start": start, "with_cursor": True}
             if cursor:
                 params["cursor"] = cursor
@@ -1018,6 +1033,11 @@ class KrakenAdapter:
             cursor = (res.get("cursor") or {}).get("next")
             if not cursor:
                 break
+        else:
+            self.history_truncated = True
+            self._queue.append(Notice(f"the trade history was cut after {MAX_PAGES} pages: executions older than "
+                                      "the last page are not in this resync, reconcile with the account", 0, "",
+                                      self.now()))
         return trades
 
     def _missed_executions(self) -> list[Execution]:

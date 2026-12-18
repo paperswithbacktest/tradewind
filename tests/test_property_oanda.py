@@ -168,3 +168,15 @@ def test_alpaca_refuses_a_quantity_or_a_price_too_large_for_a_decimal_instead_of
         alpaca.quantity_text(1e22)
     with pytest.raises(ValueError):
         alpaca.price_text(1e30, "limit price", False, "buy")
+
+
+def test_an_int_past_a_float_is_refused_not_an_overflow():
+    from tradewind.live import alpaca
+
+    eur = oanda.InstrumentInfo("EUR_USD", display_precision=5)
+    with pytest.raises(ValueError):
+        oanda.units_text(10**400, eur)
+    with pytest.raises(ValueError):
+        oanda.price_text(10**400, eur, "p", "buy")
+    with pytest.raises(ValueError):
+        alpaca.quantity_text(10**400)

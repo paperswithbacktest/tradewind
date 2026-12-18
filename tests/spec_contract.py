@@ -98,7 +98,37 @@ class SpecChecker:
             self.api.validate_request(self._request(method, url, headers, body))
         except OpenAPIError as exc:
             raise AssertionError(f"{method} {url} body={body!r}: {_why(exc)}") from None
+        if self.strict_query:
+            self._undeclared_query(method, url)
         self.seen.append((method, urllib.parse.urlsplit(url).path, None))
+
+    #: a query parameter the description does not declare for the operation fails the request (a validator that
+    #: ignores them lets an adapter send a parameter the broker may refuse)
+    strict_query = True
+
+    def _undeclared_query(self, method: str, url: str) -> None:
+        parts = urllib.parse.urlsplit(url)
+        server_path = urllib.parse.urlsplit(self.spec["servers"][0]["url"]).path if self.spec.get("servers") else ""
+        path = parts.path[len(server_path):] if server_path and parts.path.startswith(server_path) else parts.path
+        for template, item in self.spec["paths"].items():
+            if re.fullmatch(re.sub(r"\\\{[^}/]+\\\}", "[^/]+", re.escape(template)), path):
+                op = item.get(method.lower()) or {}
+                declared = set()
+                for p in list(item.get("parameters", [])) + list(op.get("parameters", [])):
+                    if "$ref" in p:
+                        p = self._ref(p["$ref"])
+                    if p.get("in") == "query":
+                        declared.add(p["name"])
+                names = {k for k, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)}
+                extra = {n for n in names if n not in declared and n.split("[")[0] not in declared}
+                assert not extra, f"{method} {url}: query parameters the description does not declare: {sorted(extra)}"
+                return
+
+    def _ref(self, ref: str) -> dict:
+        node = self.spec
+        for part in ref.lstrip("#/").split("/"):
+            node = node[part]
+        return node
 
     def response(self, method: str, url: str, headers: dict, body: bytes | None, status: int, text: str,
                  resp_headers: dict | None = None) -> None:

@@ -25,6 +25,7 @@ from sim_kraken import KrakenSim
 from spec_contract import FormSpecChecker, load_spec
 from spec_sim import Fault, SimServer, allow_loopback
 
+from tradewind.live import kraken
 from tradewind.live.kraken import (
     LIVE_ENV,
     Credentials,
@@ -37,6 +38,7 @@ from tradewind.live.messages import (
     Canceled,
     Connection,
     Execution,
+    Notice,
     OrderRequest,
     Rejected,
 )
@@ -74,7 +76,7 @@ class World:
         self.state = str(tmp_path / "kraken-state.json")
 
     def rest(self, key=KEY, secret=SECRET, **kw) -> KrakenREST:
-        return KrakenREST(Credentials(key, secret), transport=self.server.transport(), now=self.clock.now,
+        return KrakenREST(Credentials(key, secret), transport=self.server.transport(kraken._https), now=self.clock.now,
                           sleep=self.clock.sleep, clock=self.clock.now, timeout=self.timeout, public_interval=0.0,
                           tier="pro", **kw)
 
@@ -485,10 +487,48 @@ class TestCredentialsAndSecrets:
         assert all(r["headers"].get("API-Key") in (None, KEY) for r in world.server.log)
 
     def test_a_redirect_is_never_followed_with_the_key(self, world):
-        """The shared transport refuses redirects: the API-Key and API-Sign headers would follow ``Location``."""
+        """The shared transport refuses redirects: ``API-Key`` and ``API-Sign`` would follow ``Location``. A second
+        simulated server stands where the redirect points; it must never receive a request."""
+
+        class Elsewhere:
+            def handle(self, method, path, query, headers, body):
+                return 200, {}, json.dumps({"error": [], "result": {}})
+
         a = connected(world)
-        world.server.inject(Fault("status", method="POST", match="BalanceEx", status=302, body="",
-                                  headers={"Location": "http://127.0.0.1:1/elsewhere"}, times=9))
-        snap = a.snapshot()
-        assert snap.cash is None
-        assert not any(r["path"] == "/elsewhere" for r in world.server.log)
+        with SimServer(Elsewhere()) as other:
+            world.server.inject(Fault("status", method="POST", match="BalanceEx", status=302, body="", times=9,
+                                      headers={"Location": f"http://127.0.0.1:{other.port}/0/private/BalanceEx"}))
+            snap = a.snapshot()
+            assert snap.cash is None
+            assert other.log == [], "the key was sent where the redirect pointed"
+            assert any(r["method"] == "POST" for r in world.server.log)
+
+    def test_a_503_with_a_json_error_after_a_market_order_executed_finds_the_order_in_the_closed_ones(self, world):
+        a = connected(world)
+        t = a.rest.transport
+
+        def unavailable(method, url, headers, body, timeout):
+            r = t(method, url, headers, body, timeout)
+            if url.endswith("AddOrder"):
+                return 503, json.dumps({"error": ["EService:Unavailable"]})
+            return r
+
+        a.rest.transport = unavailable
+        a.place(req("tw-1", 0.01))
+        out = messages(a, 3)
+        assert [x.client_id for x in kinds(out, Ack)] == ["tw-1"] and not kinds(out, Rejected)
+        assert [e.quantity for e in kinds(out, Execution)] == [0.01] and world.sim.add_calls == 1
+
+    def test_a_resync_that_hits_the_page_cap_says_so(self, world, monkeypatch):
+        monkeypatch.setattr(kraken, "MAX_PAGES", 2)
+        a = connected(world, since=world.clock.ns() - 10**13)
+        a.place(req("tw-1", 1.0, order_type="LMT", limit_price=50_000.0, tif="GTC"))
+        messages(a)
+        for _ in range(120):
+            world.sim.execute(world.txid(), 0.001, 50_000.0)
+        b = world.armed(since=a.since)
+        b.connect()
+        b.drain()
+        snap = b.snapshot(full_sync=True)
+        assert len(snap.executions) == 100 and b.history_truncated
+        assert any("cut after 2 pages" in n.message for n in kinds(b.drain(), Notice))
