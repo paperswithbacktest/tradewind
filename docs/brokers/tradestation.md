@@ -92,7 +92,9 @@ The documentation is silent on these points. Tell us:
 - **whether the order queries ever echo the `OrderConfirmID`** (no field is documented): if they
   do, recovery after an ambiguous failure can become exact;
 - **what a repeated `OrderConfirmID` answers** (the documentation says it prevents duplicates,
-  not how it answers): the adapter never relies on it;
+  not how it answers): a replay of an order this state file already knows is followed (never
+  reported as a rejection); an error that says "duplicate" is matched against today's orders as
+  after an ambiguous failure. The wording "duplicate" is an assumption: tell us the real one;
 - the quota of your key (`X-RateLimit-Limit` and `-Remaining` headers) against `make_client(rate_limit=...)`;
 - whether whole shares are the only quantity accepted (fractional orders are not written here);
 - how long the SIM keeps orders in `historicalorders` (the documentation warns that SIM history

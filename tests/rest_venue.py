@@ -14,6 +14,9 @@ import urllib.parse
 from tradewind.live.messages import OrderRequest
 from tradewind.live.rest import HttpResponse
 
+#: where the venues' fixtures start (2026-12-10T00:00:00Z)
+SINCE_NS = 1_796_860_800 * 1_000_000_000
+
 
 def ok(body, status=200, headers=None) -> HttpResponse:
     return HttpResponse(status, body if isinstance(body, str) else json.dumps(body), headers or {})
@@ -77,7 +80,9 @@ class BaseHarness:
         self.environ = {} if environ is None else environ
         self.limits = limits
         self.live = live
-        self.kw = {"poll_every": 0.0, **kw}
+        # the venues' fixtures are stamped 2026-12-11: a ``since`` left to the wall clock (a week back) drifts
+        # past them and the full-sync tests fail from 2026-12-18 on; a fixed one does not
+        self.kw = {"poll_every": 0.0, "since": SINCE_NS, **kw}
         self.adapter = self.make_adapter(base_url or self.paper_url)
 
     def make_venue(self):                       # pragma: no cover - overridden

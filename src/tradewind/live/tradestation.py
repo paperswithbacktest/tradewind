@@ -43,7 +43,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 
 from .adapter import AdapterError
-from .alpaca import parse_time
+from .alpaca import _fixed, _plain, parse_time
 from .guards import RateLimiter, RiskLimits
 from .messages import Notice, OrderRequest
 from .rest import (
@@ -150,7 +150,7 @@ def _price(x, what: str) -> str:
     v = float(x)
     if not math.isfinite(v) or v <= 0:
         raise ValueError(f"the {what} must be a positive finite number")
-    return f"{v:.10g}"
+    return _plain(_fixed(v, 10))        # plain digits, never ``1e-05``
 
 
 def _num(x, what: str = "a number", default: float | None = None) -> float:
@@ -337,6 +337,9 @@ class TradeStationAdapter(RestBrokerAdapter):
         placed = [o for o in answer.get("Orders") or [] if isinstance(o, Mapping)]
         errors = _errors(answer)
         if errors and not placed:                # "Errors": the order failed ("Order failed. Reason: ...")
+            held = self._held(request, errors)
+            if held is not None:
+                return held
             return VenueOrder(request.client_id, "", request.symbol, float(request.quantity), REJECTED,
                               reason=self.rest.scrub("; ".join(errors))[:300])   # type: ignore[union-attr]
         if len(placed) != 1 or placed[0].get("OrderID") in (None, ""):
@@ -349,6 +352,23 @@ class TradeStationAdapter(RestBrokerAdapter):
                                       "it will not be recognised as ours after a restart", 0, request.client_id, self.now()))
             self._client[order_id] = request.client_id
         return VenueOrder(request.client_id, order_id, request.symbol, float(request.quantity), WORKING)
+
+    def _held(self, request: OrderRequest, errors: Sequence[str]) -> VenueOrder | None:
+        """An order that this very ``client_id`` already placed, when the answer to a new send is an
+        error: the ``OrderConfirmID`` repeats ("prevents duplicates"), so a replay (a restart that sends
+        the same order, a retry after a time-out the broker had in fact taken) is refused as a duplicate
+        and must not be reported as a rejection of an order that is working. Known by our state file
+        (``OrderID`` against ``client_id``); failing that, when the refusal says it is a duplicate, by
+        matching, as after an ambiguous failure. (The wording of that refusal is not in the specification:
+        the match on "duplicate" is an assumption, documented in docs/brokers/tradestation.md.)"""
+        known = next((oid for oid, cid in self._client.items() if cid == request.client_id), None)
+        if known is not None:
+            rows = [o for o in self._by_ids([known]) if str(o.get("OrderID")) == known]
+            if rows:
+                return parse_order(rows[0], request.client_id)
+        if any("duplicate" in e.lower() for e in errors):
+            return self.recover(request)
+        return None
 
     def _today(self) -> list[Mapping]:
         """Today's orders and the open ones (at most 600 unpaginated, then pages by ``NextToken``)."""

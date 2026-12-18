@@ -693,6 +693,19 @@ class RestBrokerAdapter:
         self._connected = False
         self.stop()
 
+    def _halt_on_refusal(self, exc: RestError) -> bool:
+        """A read that the broker refuses for the credentials (401, 403: a key revoked or expired
+        mid-session) is not worth another request every poll: the session stops (one ``Connection``
+        message, then every order is refused as "not connected") until ``connect`` succeeds again.
+        (A 403 on an *order* is the broker's business refusal and does not come here.)"""
+        if exc.status not in (401, 403) or not self._connected:
+            return False
+        self._connected = False
+        self.stop()
+        self._queue.append(Connection(False, f"{self.broker} refused the credentials (HTTP {exc.status}); the session "
+                                             "is stopped: check the key, then reconnect", exc.status, self.now()))
+        return True
+
     def is_connected(self) -> bool:
         return self._connected
 
@@ -863,7 +876,8 @@ class RestBrokerAdapter:
                     self._queue.append(item)
             self.poll()
         except RestError as exc:
-            self._queue.append(Notice(f"poll failed: {exc}", 0, "", self.now()))
+            if not self._halt_on_refusal(exc):
+                self._queue.append(Notice(f"poll failed: {exc}", 0, "", self.now()))
         out = list(self._queue)
         self._queue.clear()
         return out
@@ -892,7 +906,8 @@ class RestBrokerAdapter:
                         self._seen.add(e.exec_id)
                         self._filled[e.client_id] = self._filled.get(e.client_id, 0.0) + abs(e.quantity)
         except RestError as exc:
-            self._queue.append(Connection(False, str(exc), 0, t))
+            if not self._halt_on_refusal(exc):
+                self._queue.append(Connection(False, str(exc), 0, t))
             return AccountSnapshot(None, None, self.currency, time=t)
         return AccountSnapshot(cash, equity, self.currency, tuple(sorted(positions)), tuple(open_orders),
                                executions, full_sync, t)

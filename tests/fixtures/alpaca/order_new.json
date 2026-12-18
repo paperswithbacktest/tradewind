@@ -15,5 +15,8 @@
   "side": "buy",
   "time_in_force": "opg",
   "status": "accepted",
-  "extended_hours": false
+  "extended_hours": false,
+  "notional": null,
+  "limit_price": null,
+  "stop_price": null
 }

@@ -16,6 +16,7 @@ import urllib.parse
 
 import pytest
 from broker_contract import BrokerContract, drain_all, of_type
+from rest_venue import SINCE_NS
 
 from tradewind.live import RiskLimits
 from tradewind.live.adapter import AdapterError
@@ -151,7 +152,7 @@ class TradierHarness:
         self.environ = {} if environ is None else environ
         self.limits = limits
         self.live = live
-        self.kw = {"poll_every": 0.0, **kw}
+        self.kw = {"poll_every": 0.0, "since": SINCE_NS, **kw}       # the fixtures are stamped 2026-12-11
         self.adapter = self._adapter(base_url)
 
     def _adapter(self, base_url):
