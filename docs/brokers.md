@@ -144,11 +144,16 @@ no option to reach the production endpoint from the command line. In Python,
 
 **What it covers**
 
-- US stocks and ETFs (shares, fractional shares as market `day` orders), crypto (`BTC/USD`,
+- US stocks and ETFs (shares; fractional shares as `day` orders of any of the four types, 9 decimals
+  at most), crypto (`BTC/USD`,
   market and limit, `gtc`/`ioc`); order types `MKT`, `LMT`, `STP`, `STP LMT`, `MOC` (market
   with `cls`); times in force `DAY`, `GTC`, `OPG`. The daily run sends whole shares
   market-on-open (`opg`, which fills in the opening auction as a backtest assumes) and sells
   first.
+- Limit and stop prices of US stocks are put on the price increment Alpaca documents (cents from
+  $1.00, four decimals below), once: a buy limit goes down and a sell limit up (the order never
+  reaches past the price given), a stop price goes to the nearest increment: an order off the increment is rejected by Alpaca
+  ("sub-penny increment does not fulfill minimum pricing criteria"). Crypto prices are sent as given.
 - Shorting US stocks (what Alpaca allows on the account), seen by the risk limits through the
   positions.
 - Acknowledgement, partial and full executions, cancellation, expiry, rejection; the account's
@@ -164,7 +169,9 @@ no option to reach the production endpoint from the command line. In Python,
 
 **What it does not cover (yet)**
 
-- Never validated against Alpaca: the fixtures are written from the documentation. Open points
+- Never validated against Alpaca's real service: the fixtures are written from the documentation,
+  and now checked against Alpaca's published OpenAPI file and a simulated server built from
+  it (see "Validation without an account" below). Open points
   to check on a real paper account: the exact answer of `DELETE /v2/orders/{id}`; the symbol of
   a crypto position (`BTCUSD` or `BTC/USD`; both are matched); the 429 headers; whether a
   `done_for_day` GTC order should be reported; the behaviour of an `opg` order sent between
@@ -179,6 +186,16 @@ no option to reach the production endpoint from the command line. In Python,
   refuses the order; it comes back `Rejected`).
 - Orders at Alpaca are not tied to the broker's own ids after a restart without a state file:
   keep it.
+
+**Validation without an account.** `tests/test_spec_*.py` check every request the adapters (Alpaca,
+TradeStation, Webull, and Public through its official SDK's models) build and every fixture they
+read against the brokers' published API descriptions (`python tools/fetch_broker_specs.py`
+downloads them and prints their SHA-256; nothing needs an account); `tests/test_sim_alpaca.py` and
+`tests/test_sim_tradestation.py` run the adapters over a real HTTP stack against simulated servers
+written from those descriptions (order states, 429 with `Retry-After`, 5xx, time-outs, cut
+connections, a refused key, a replayed order). What these cannot show (latency, the real rules of a
+rejection, undocumented states) is listed in the validation report; a session on your own paper
+account remains the proof.
 
 ## 3b. The other adapters
 

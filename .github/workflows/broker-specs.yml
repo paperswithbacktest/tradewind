@@ -1,0 +1,31 @@
+name: broker-specs
+# Not part of the pull-request checks: a weekly look at whether the brokers changed their published API
+# descriptions (the adapters are validated against them without an account, see tests/test_spec_*.py).
+# The job fails, and shows red in the Actions tab, when a description's SHA-256 changes or a contract test
+# fails against the fresh files. It sends nothing else anywhere.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  specs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev]" openapi-core hypothesis publicdotcom-py
+      - name: fetch the public descriptions (no account, no key)
+        id: fetch
+        run: python tools/fetch_broker_specs.py --check
+        continue-on-error: true
+      - name: contract and simulated-server tests against the fresh files
+        run: pytest -q tests/test_spec_alpaca.py tests/test_spec_tradestation.py tests/test_spec_webull.py tests/test_spec_public.py tests/test_sim_alpaca.py tests/test_sim_tradestation.py tests/test_property_brokers.py tests/test_live_guards.py
+      - name: fail when a description changed
+        if: steps.fetch.outcome != 'success'
+        run: |
+          echo "a broker description changed since tools/broker_specs.sha256: read the diff, update the file" >&2
+          exit 1

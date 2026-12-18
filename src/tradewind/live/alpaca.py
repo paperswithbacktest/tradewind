@@ -26,10 +26,12 @@ from __future__ import annotations
 import contextlib
 import datetime as _dt
 import json
+import math
 import queue
 import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP, Decimal
 
 from .adapter import AdapterError
 from .guards import RateLimiter, RiskLimits
@@ -130,10 +132,57 @@ def exec_id(order_id: str, cum_qty: float) -> str:
     return f"{order_id}@{cum_qty:.10g}"
 
 
+def _fixed(x: float, digits: int = 12) -> Decimal:
+    """``x`` to ``digits`` significant digits (float noise gone), as a ``Decimal``."""
+    return Decimal(f"{float(x):.{digits}g}")
+
+
+def _plain(d: Decimal) -> str:
+    """A decimal as plain text: never an exponent (``5e-05`` is not a number Alpaca documents)."""
+    s = format(d, "f")
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+def quantity_text(qty: float) -> str:
+    """The ``qty`` string: at most 9 decimals, as Alpaca keeps (extra decimals are truncated by it, so
+    they are here, and the quantity the adapter counts is the one the broker holds)."""
+    q = _fixed(abs(qty)).quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
+    if q <= 0:
+        raise ValueError(f"a quantity of {qty:g} is below the 9 decimals Alpaca keeps")
+    return _plain(q)
+
+
+def price_text(price: float, what: str, crypto: bool, side: str | None = None) -> str:
+    """A limit or stop price as Alpaca takes it. US equities: "Orders received in excess of the
+    minimum price variance will be rejected" (2 decimals from $1.00, 4 below: 'Orders at Alpaca',
+    sub-penny increments), so the price is put on the increment, **once** (one rounding of the exact
+    decimal, not a rounding to significant digits and another to the increment). The direction is the
+    prudent one for a limit: a buy limit goes **down** and a sell limit **up**, so the order never
+    reaches past the price the strategy gave; ``side=None`` (a stop price) goes to the nearest
+    increment. A value within 1e-12 (relative) of an increment is that increment (binary float noise,
+    ``150.29999999999998`` is ``150.30``). Crypto: no increment is documented in the pages read; the
+    price is sent as it is (12 significant digits)."""
+    if not math.isfinite(float(price)) or float(price) <= 0:
+        raise ValueError(f"the {what} must be a positive finite number")
+    if crypto:
+        return _plain(_fixed(price))
+    exact = Decimal(repr(float(price)))
+    tick = Decimal("0.01") if exact >= 1 else Decimal("0.0001")
+    nearest = exact.quantize(tick, rounding=ROUND_HALF_UP)
+    if side is None or abs(nearest - exact) <= exact * Decimal("1e-12"):
+        p = nearest
+    else:
+        p = exact.quantize(tick, rounding=ROUND_DOWN if side == "buy" else ROUND_CEILING)
+    if p <= 0:
+        raise ValueError(f"the {what} {price:g} rounds to nothing at Alpaca's price increment")
+    return _plain(p)
+
+
 def order_payload(req: OrderRequest, client_order_id: str) -> dict:
     """``POST /v2/orders``'s body for a generic request. ``ValueError`` for what Alpaca cannot
-    do (the docs' rules: crypto takes gtc/ioc and no plain stop; a fractional quantity only
-    market + day; ``gtd`` is for event contracts)."""
+    do (the docs' rules: crypto takes gtc/ioc and no plain stop; a fractional quantity only as a
+    ``day`` order ('Fractional Trading': market, limit, stop and stop limit); ``gtd`` is for event
+    contracts)."""
     if req.order_type not in ORDER_TYPE:
         raise ValueError(f"{req.order_type} orders have no Alpaca counterpart")
     crypto = is_crypto(req.symbol)
@@ -152,18 +201,18 @@ def order_payload(req: OrderRequest, client_order_id: str) -> dict:
         if req.quantity < 0:
             pass                                   # a sell of a held coin; shorting crypto is refused by Alpaca
     else:
-        if qty != int(qty) and (otype != "market" or tif != "day"):
-            raise ValueError("a fractional quantity is accepted for market day orders only")
-    payload = {"symbol": req.symbol, "qty": f"{qty:.10g}", "side": "buy" if req.quantity > 0 else "sell",
+        if qty != int(qty) and tif != "day":
+            raise ValueError("a fractional quantity is accepted for day orders only")
+    payload = {"symbol": req.symbol, "qty": quantity_text(qty), "side": "buy" if req.quantity > 0 else "sell",
                "type": otype, "time_in_force": tif, "client_order_id": client_order_id}
     if otype in ("limit", "stop_limit"):
         if req.limit_price is None:
             raise ValueError(f"{req.order_type} needs a limit price")
-        payload["limit_price"] = f"{float(req.limit_price):.10g}"
+        payload["limit_price"] = price_text(req.limit_price, "limit price", crypto, payload["side"])
     if otype in ("stop", "stop_limit"):
         if req.stop_price is None:
             raise ValueError(f"{req.order_type} needs a stop price")
-        payload["stop_price"] = f"{float(req.stop_price):.10g}"
+        payload["stop_price"] = price_text(req.stop_price, "stop price", crypto)
     return payload
 
 
@@ -366,7 +415,16 @@ class AlpacaAdapter(RestBrokerAdapter):
     def send(self, request: OrderRequest, payload: dict) -> VenueOrder:
         self.remember(payload["client_order_id"], request.client_id)
         self._positions = {}                                   # stale once an order is out
-        o = self.rest.post("/v2/orders", payload) or {}        # type: ignore[union-attr]
+        try:
+            o = self.rest.post("/v2/orders", payload) or {}    # type: ignore[union-attr]
+        except RestError as exc:
+            if exc.status == 422 and "client_order_id" in exc.body and "unique" in exc.body:
+                # the id is already held: this very order, sent again (a replay, or a retry after a
+                # time-out that the broker had in fact taken). Adopt it; a refusal is for another order.
+                found = self.recover(request)
+                if found is not None:
+                    return found
+            raise
         if not isinstance(o, Mapping):
             raise RestError("Alpaca answered an order that is not an object", 0)
         v = parse_order(o, self.client_of)
@@ -378,7 +436,15 @@ class AlpacaAdapter(RestBrokerAdapter):
         """After an ambiguous failure: the recent orders (documented ``GET /v2/orders``,
         ``status=all``) searched for our ``client_order_id``."""
         token = self.token_of(request.client_id)
-        for o in self._recent_orders():
+        try:                                               # documented: GET /v2/orders:by_client_order_id
+            direct = self.rest.get("/v2/orders:by_client_order_id", {"client_order_id": token})  # type: ignore[union-attr]
+            candidates = [direct] if isinstance(direct, Mapping) else []
+        except RestError as exc:
+            if exc.status != 404:                           # 404: there is none; anything else: search the list
+                candidates = self._recent_orders()
+            else:
+                return None
+        for o in candidates:
             if isinstance(o, Mapping) and o.get("client_order_id") == token:
                 # an id used before (a new session counting from 1 again) names an old order:
                 # it is ours only if it is the same order. Otherwise Alpaca refused ours (a

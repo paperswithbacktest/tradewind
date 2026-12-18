@@ -13,6 +13,7 @@ import json
 import os
 import queue
 import urllib.parse
+import uuid
 
 import pytest
 from broker_contract import BrokerContract
@@ -88,6 +89,10 @@ class Venue:
             rows = [o for o in self.orders.values()
                     if query.get("status", "open") == "all" or o["status"] in ("accepted", "new", "partially_filled")]
             return HttpResponse(200, json.dumps(rows[::-1]))
+        if method == "GET" and path == "/v2/orders:by_client_order_id":
+            found = [o for o in self.orders.values() if o["client_order_id"] == query.get("client_order_id")]
+            return HttpResponse(200, json.dumps(found[0])) if found else HttpResponse(
+                404, json.dumps({"code": 40410000, "message": "order not found"}))
         if method == "POST" and path == "/v2/orders":
             return self._post(body)
         if method == "DELETE" and path.startswith("/v2/orders/"):
@@ -115,13 +120,13 @@ class Venue:
                 msg += f" key={KEY} secret={SECRET}"
             return HttpResponse(422, json.dumps({"code": 40310000, "message": msg}))
         if self._echo:
-            return HttpResponse(403, json.dumps({"message": f"forbidden for {KEY}/{SECRET}"}))
+            return HttpResponse(403, json.dumps({"code": 40310000, "message": f"forbidden for {KEY}/{SECRET}"}))
         return HttpResponse(200, json.dumps(self._make(req)))
 
     def _make(self, req):
         self._n += 1
         order = dict(fixture("order_new.json"))
-        order.update(id=f"order-{self._n:04d}", client_order_id=req["client_order_id"], symbol=req["symbol"],
+        order.update(id=str(uuid.UUID(int=self._n)), client_order_id=req["client_order_id"], symbol=req["symbol"],
                      qty=req["qty"], side=req["side"], type=req["type"], time_in_force=req["time_in_force"],
                      status="accepted", filled_qty="0")
         self.orders[order["id"]] = order
@@ -231,7 +236,9 @@ class TestOrderMapping:
         {"tif": "GTD", "good_till": 1},                                   # gtd is for event contracts
         {"order_type": "LMT"},                                            # no limit price
         {"order_type": "STP"},                                            # no stop price
-        {"quantity": 1.5, "order_type": "LMT", "limit_price": 10.0},      # fractional: market + day only
+        {"quantity": 1.5, "order_type": "LMT", "limit_price": 10.0, "tif": "GTC"},   # fractional: day only
+        {"quantity": 0.0000000001},                                       # below the 9 decimals Alpaca keeps
+        {"order_type": "LMT", "limit_price": 0.00001},                    # rounds to nothing at the increment
         {"symbol": "BTC/USD", "tif": "DAY"},                              # crypto: gtc or ioc
         {"symbol": "BTC/USD", "order_type": "STP", "stop_price": 1.0, "tif": "GTC"},
     ])

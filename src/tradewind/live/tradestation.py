@@ -43,7 +43,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 
 from .adapter import AdapterError
-from .alpaca import parse_time
+from .alpaca import _fixed, _plain, parse_time
 from .guards import RateLimiter, RiskLimits
 from .messages import Notice, OrderRequest
 from .rest import (
@@ -150,7 +150,7 @@ def _price(x, what: str) -> str:
     v = float(x)
     if not math.isfinite(v) or v <= 0:
         raise ValueError(f"the {what} must be a positive finite number")
-    return f"{v:.10g}"
+    return _plain(_fixed(v, 10))        # plain digits, never ``1e-05``
 
 
 def _num(x, what: str = "a number", default: float | None = None) -> float:
@@ -337,6 +337,9 @@ class TradeStationAdapter(RestBrokerAdapter):
         placed = [o for o in answer.get("Orders") or [] if isinstance(o, Mapping)]
         errors = _errors(answer)
         if errors and not placed:                # "Errors": the order failed ("Order failed. Reason: ...")
+            held = self._held(request, errors)
+            if held is not None:
+                return held
             return VenueOrder(request.client_id, "", request.symbol, float(request.quantity), REJECTED,
                               reason=self.rest.scrub("; ".join(errors))[:300])   # type: ignore[union-attr]
         if len(placed) != 1 or placed[0].get("OrderID") in (None, ""):
@@ -349,6 +352,25 @@ class TradeStationAdapter(RestBrokerAdapter):
                                       "it will not be recognised as ours after a restart", 0, request.client_id, self.now()))
             self._client[order_id] = request.client_id
         return VenueOrder(request.client_id, order_id, request.symbol, float(request.quantity), WORKING)
+
+    def _held(self, request: OrderRequest, errors: Sequence[str]) -> VenueOrder | None:
+        """An order that this very ``client_id`` already placed, when the answer to a new send is an
+        error: the ``OrderConfirmID`` repeats ("prevents duplicates"), so a replay (a restart that sends
+        the same order, a retry after a time-out the broker had in fact taken) is refused as a duplicate
+        and must not be reported as a rejection of an order that is working. Known by our state file
+        (``OrderID`` against ``client_id``); failing that, when the refusal says it is a duplicate, by
+        matching, as after an ambiguous failure. (The wording of that refusal is not in the specification:
+        the match on "duplicate" is an assumption, documented in docs/brokers/tradestation.md.)"""
+        known = next((oid for oid, cid in self._client.items() if cid == request.client_id), None)
+        if known is not None:
+            rows = [o for o in self._by_ids([known]) if str(o.get("OrderID")) == known]
+            # only the same order: an old client id taken again by a new session (the numbers start
+            # over) names another order, whose state must not stand for the refused one
+            if rows and self._same(rows[0], request):
+                return parse_order(rows[0], request.client_id)
+        if any("duplicate" in e.lower() for e in errors):
+            return self.recover(request)
+        return None
 
     def _today(self) -> list[Mapping]:
         """Today's orders and the open ones (at most 600 unpaginated, then pages by ``NextToken``)."""
@@ -368,21 +390,24 @@ class TradeStationAdapter(RestBrokerAdapter):
         symbol, side, quantity, type and prices of the request, opened since the attempt. None
         or several: not found (the caller says UNCONFIRMED; nothing is resent)."""
         since = (self._sent_at.get(request.client_id, self.now()) - 120 * 1_000_000_000)
-        want = self.translate_for_match(request)
         found = []
         for o in self._today():
             if str(o.get("OrderID")) in self._client or parse_time(o.get("OpenedDateTime")) < since:
                 continue
-            leg = _leg(o)
-            have = (str(leg.get("Symbol", "")).upper(), _sign(leg) < 0, _num(leg.get("QuantityOrdered")),
-                    str(o.get("OrderType")), _num(o.get("LimitPrice"), default=0.0), _num(o.get("StopPrice"), default=0.0))
-            if have == want:
+            if self._same(o, request):
                 found.append(o)
         if len(found) != 1:
             return None
         v = parse_order(found[0], request.client_id)
         self.remember(v.broker_id, request.client_id)
         return v
+
+    def _same(self, o: Mapping, request: OrderRequest) -> bool:
+        """Whether an order row is the request's: symbol, side, quantity, type and prices."""
+        leg = _leg(o)
+        have = (str(leg.get("Symbol", "")).upper(), _sign(leg) < 0, _num(leg.get("QuantityOrdered")),
+                str(o.get("OrderType")), _num(o.get("LimitPrice"), default=0.0), _num(o.get("StopPrice"), default=0.0))
+        return have == self.translate_for_match(request)
 
     def translate_for_match(self, request: OrderRequest) -> tuple:
         return (request.symbol.upper(), request.quantity < 0, abs(float(request.quantity)),
