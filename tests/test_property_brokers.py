@@ -40,9 +40,13 @@ def test_quantity_text_is_plain_truncated_and_close(q):
     assert Decimal(repr(q)) - got <= Decimal("0.000000001") + Decimal(repr(q)) * Decimal("1e-11")
 
 
-@given(price_st, st.booleans())
-def test_price_text_is_on_the_increment_and_nearest(p, crypto):
-    text = alpaca.price_text(p, "limit price", crypto)
+@given(price_st, st.booleans(), st.sampled_from(["buy", "sell", None]))
+def test_price_text_is_on_the_increment_and_prudent(p, crypto, side):
+    try:
+        text = alpaca.price_text(p, "limit price", crypto, side)
+    except ValueError:
+        assert not crypto and side == "buy" and p < 0.0001   # a buy that rounds down to nothing
+        return
     assert NO_EXPONENT.match(text), text
     got = Decimal(text)
     assert got > 0
@@ -51,13 +55,30 @@ def test_price_text_is_on_the_increment_and_nearest(p, crypto):
         return
     tick = Decimal("0.01") if got >= 1 else Decimal("0.0001")
     assert got % tick == 0, (p, text)                  # no sub-penny price leaves the adapter
-    assert abs(Decimal(repr(p)) - got) <= tick / 2 + Decimal("1e-9")
+    exact = Decimal(repr(p))
+    noise = exact * Decimal("1e-12")
+    if side == "buy":
+        assert got <= exact + noise and exact - got < tick + noise      # never above the buyer's ceiling
+    elif side == "sell":
+        assert got >= exact - noise and got - exact < tick + noise      # never below the seller's floor
+    else:
+        assert abs(exact - got) <= tick / 2 + noise
+
+
+def test_a_limit_never_reaches_past_the_price_given():
+    assert alpaca.price_text(150.30015, "x", False, "buy") == "150.3"
+    assert alpaca.price_text(150.30015, "x", False, "sell") == "150.31"
+    assert alpaca.price_text(150.29999999999998, "x", False, "buy") == "150.3"      # float noise is not a cent
+    assert alpaca.price_text(100000.02499983064, "x", False, "buy") == "100000.02"  # the case hypothesis found
+    assert alpaca.price_text(100000.02499983064, "x", False, None) == "100000.02"   # one rounding, not two
+    assert alpaca.price_text(0.12346, "x", False, "sell") == "0.1235"
 
 
 @given(price_st)
 def test_price_text_is_stable(p):
-    once = alpaca.price_text(p, "x", False)
-    assert alpaca.price_text(float(once), "x", False) == once
+    for side in ("buy", "sell", None):
+        once = alpaca.price_text(p, "x", False, side)
+        assert alpaca.price_text(float(once), "x", False, side) == once
 
 
 @given(st.text(alphabet="abcXYZ0123/-.", min_size=1, max_size=12))

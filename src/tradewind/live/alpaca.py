@@ -26,11 +26,12 @@ from __future__ import annotations
 import contextlib
 import datetime as _dt
 import json
+import math
 import queue
 import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP, Decimal
 
 from .adapter import AdapterError
 from .guards import RateLimiter, RiskLimits
@@ -151,18 +152,29 @@ def quantity_text(qty: float) -> str:
     return _plain(q)
 
 
-def price_text(price: float, what: str, crypto: bool) -> str:
+def price_text(price: float, what: str, crypto: bool, side: str | None = None) -> str:
     """A limit or stop price as Alpaca takes it. US equities: "Orders received in excess of the
     minimum price variance will be rejected" (2 decimals from $1.00, 4 below: 'Orders at Alpaca',
-    sub-penny increments), so the price is rounded to the nearest increment. Crypto: no increment
-    is documented in the pages read; the price is sent as it is (12 significant digits)."""
-    p = _fixed(price)
-    if not p.is_finite() or p <= 0:
+    sub-penny increments), so the price is put on the increment, **once** (one rounding of the exact
+    decimal, not a rounding to significant digits and another to the increment). The direction is the
+    prudent one for a limit: a buy limit goes **down** and a sell limit **up**, so the order never
+    reaches past the price the strategy gave; ``side=None`` (a stop price) goes to the nearest
+    increment. A value within 1e-12 (relative) of an increment is that increment (binary float noise,
+    ``150.29999999999998`` is ``150.30``). Crypto: no increment is documented in the pages read; the
+    price is sent as it is (12 significant digits)."""
+    if not math.isfinite(float(price)) or float(price) <= 0:
         raise ValueError(f"the {what} must be a positive finite number")
-    if not crypto:
-        p = p.quantize(Decimal("0.01") if p >= 1 else Decimal("0.0001"), rounding=ROUND_HALF_UP)
-        if p <= 0:
-            raise ValueError(f"the {what} {price:g} rounds to nothing at Alpaca's price increment")
+    if crypto:
+        return _plain(_fixed(price))
+    exact = Decimal(repr(float(price)))
+    tick = Decimal("0.01") if exact >= 1 else Decimal("0.0001")
+    nearest = exact.quantize(tick, rounding=ROUND_HALF_UP)
+    if side is None or abs(nearest - exact) <= exact * Decimal("1e-12"):
+        p = nearest
+    else:
+        p = exact.quantize(tick, rounding=ROUND_DOWN if side == "buy" else ROUND_CEILING)
+    if p <= 0:
+        raise ValueError(f"the {what} {price:g} rounds to nothing at Alpaca's price increment")
     return _plain(p)
 
 
@@ -196,7 +208,7 @@ def order_payload(req: OrderRequest, client_order_id: str) -> dict:
     if otype in ("limit", "stop_limit"):
         if req.limit_price is None:
             raise ValueError(f"{req.order_type} needs a limit price")
-        payload["limit_price"] = price_text(req.limit_price, "limit price", crypto)
+        payload["limit_price"] = price_text(req.limit_price, "limit price", crypto, payload["side"])
     if otype in ("stop", "stop_limit"):
         if req.stop_price is None:
             raise ValueError(f"{req.order_type} needs a stop price")

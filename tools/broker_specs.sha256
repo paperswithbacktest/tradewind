@@ -1,0 +1,5 @@
+# SHA-256 of the broker descriptions that tests/test_spec_*.py were last validated against (2026-12-18).
+# `python tools/fetch_broker_specs.py --check` fails when one differs: re-read the change, re-run the tests, update this file.
+14725357c125a97e519db6386f015d0b683f40be423c42e43bd2b34bc196846c  alpaca-trading-api.json
+9254c2ed4e7f7df5f49f39c755c73a3566e1d29c806720adba374c1ace82e5df  tradestation-openapi.json
+5e2f6af2734d59710b95eaa6509af7392bb0a5709ef2e5c7933f9649f12281e6  webull-reference-openapi.json

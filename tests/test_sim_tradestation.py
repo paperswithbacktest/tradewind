@@ -234,6 +234,23 @@ class TestRetriesAndIdempotence:
         assert a.snapshot().cash is not None
 
 
+class TestOldIdTakenAgain:
+    def test_another_order_under_an_old_client_id_is_a_refusal_not_the_old_order(self, world):
+        a = world.adapter()
+        a.connect()
+        a.place(req("c-1", 10, order_type="LMT", limit_price=200.5, tif="GTC"))
+        messages(a)
+        world.sim.fill(world.order()["OrderID"], 10, 200.5)               # the old order is long done
+        b = world.adapter()                                              # a new session counts from c-1 again
+        b.connect()
+        world.server.inject(Fault("status", method="POST", match="/orderexecution/orders", status=200,
+                                  body=json.dumps({"Errors": [{"Error": "FAILED", "Message": "insufficient buying power"}]})))
+        b.place(req("c-1", 7, symbol="AAPL", order_type="LMT", limit_price=10.0, tif="GTC"))
+        out = messages(b)
+        assert kinds(out, Rejected) and not kinds(out, Ack), out
+        assert not kinds(out, Execution)
+
+
 class TestRestart:
     def test_no_double_count_of_a_partial_fill_after_a_restart(self, world):
         a = world.adapter()

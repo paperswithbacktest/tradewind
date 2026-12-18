@@ -2,6 +2,7 @@
 against, and print the SHA-256 of what was read. No account, no key, no form: public files only.
 
     python tools/fetch_broker_specs.py [directory]        # default: tests/specs (ignored by git)
+    python tools/fetch_broker_specs.py --check [directory]   # also compare with tools/broker_specs.sha256
 
 * Alpaca: the OpenAPI file of the Trading API, ``docs.alpaca.markets/openapi/trading-api.json``.
 * TradeStation: the OpenAPI 3.0.3 file that ``api.tradestation.com/docs/specification/`` embeds in a
@@ -33,10 +34,25 @@ def get(url: str) -> bytes:
         return resp.read()
 
 
+HASHES: dict[str, str] = {}
+EXPECTED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "broker_specs.sha256")
+
+
 def save(directory: str, name: str, data: bytes) -> None:
     with open(os.path.join(directory, name), "wb") as fh:
         fh.write(data)
-    print(f"{hashlib.sha256(data).hexdigest()}  {name}  ({len(data)} bytes)")
+    HASHES[name] = hashlib.sha256(data).hexdigest()
+    print(f"{HASHES[name]}  {name}  ({len(data)} bytes)")
+
+
+def check() -> int:
+    """0 when every description has the SHA-256 the tests were last validated against (``broker_specs.sha256``)."""
+    with open(EXPECTED, encoding="utf-8") as fh:
+        want = dict(reversed(line.split()[:2]) for line in fh if line.strip() and not line.startswith("#"))
+    bad = [n for n, h in want.items() if HASHES.get(n) != h]
+    for n in bad:
+        print(f"CHANGED: {n}: expected {want[n]}, read {HASHES.get(n)}")
+    return 1 if bad else 0
 
 
 def alpaca(directory: str) -> None:
@@ -89,12 +105,14 @@ def webull(directory: str) -> None:
     save(directory, "webull-reference-openapi.json", json.dumps(out, sort_keys=True, indent=1).encode())
 
 
-def main(argv: list[str]) -> None:
-    directory = argv[1] if len(argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "specs")
+def main(argv: list[str]) -> int:
+    args = [a for a in argv[1:] if a != "--check"]
+    directory = args[0] if args else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "specs")
     os.makedirs(directory, exist_ok=True)
     for fetch in (alpaca, tradestation, webull):
         fetch(directory)
+    return check() if "--check" in argv else 0
 
 
 if __name__ == "__main__":
-    main(sys.argv)
+    sys.exit(main(sys.argv))

@@ -150,8 +150,9 @@ no option to reach the production endpoint from the command line. In Python,
   with `cls`); times in force `DAY`, `GTC`, `OPG`. The daily run sends whole shares
   market-on-open (`opg`, which fills in the opening auction as a backtest assumes) and sells
   first.
-- Limit and stop prices of US stocks are rounded to the nearest price increment Alpaca documents
-  (cents from $1.00, four decimals below): an order off the increment is rejected by Alpaca
+- Limit and stop prices of US stocks are put on the price increment Alpaca documents (cents from
+  $1.00, four decimals below), once: a buy limit goes down and a sell limit up (the order never
+  reaches past the price given), a stop price goes to the nearest increment: an order off the increment is rejected by Alpaca
   ("sub-penny increment does not fulfill minimum pricing criteria"). Crypto prices are sent as given.
 - Shorting US stocks (what Alpaca allows on the account), seen by the risk limits through the
   positions.

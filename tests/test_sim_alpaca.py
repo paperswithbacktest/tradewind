@@ -180,9 +180,11 @@ class TestStateMachine:
         a.connect()
         a.place(req("c-1", 10, order_type="LMT", limit_price=150.30015, tif="GTC"))
         a.place(req("c-2", 10, order_type="STP", stop_price=0.123456, tif="GTC"))
+        a.place(req("c-3", -10, order_type="LMT", limit_price=150.30015, tif="GTC"))
         out = messages(a)
         assert not kinds(out, Rejected), [r.reason for r in kinds(out, Rejected)]
         assert world.order("c-1")["limit_price"] == "150.3" and world.order("c-2")["stop_price"] == "0.1235"
+        assert world.order("c-3")["limit_price"] == "150.31"       # a sell limit goes up, a buy limit down
 
     def test_a_server_refusal_is_a_rejected_message(self, world):
         a = world.adapter()
