@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.parse
 
 import pytest
@@ -32,7 +33,12 @@ def load_spec(name: str) -> dict:
     if not os.path.exists(path):
         pytest.skip(f"{name} not in {SPEC_DIR} (python tools/fetch_broker_specs.py)", allow_module_level=True)
     with open(path, encoding="utf-8") as fh:
-        _SPECS[name] = json.load(fh)
+        if name.endswith((".yaml", ".yml")):
+            import yaml
+
+            _SPECS[name] = yaml.safe_load(fh)
+        else:
+            _SPECS[name] = json.load(fh)
     return _SPECS[name]
 
 
@@ -184,3 +190,70 @@ class RecordingTransport:
 
     def assert_clean(self) -> None:
         assert not self.violations, "\n".join(self.violations)
+
+
+class FormSpecChecker(SpecChecker):
+    """A checker for an API whose description declares JSON bodies and whose adapter sends the form encoding
+    the same API documents (Kraken: "Request payloads supports Json encoding as well as form-encoded"): a
+    form body is read back into the JSON object it stands for -- each value typed as the request schema
+    declares it (``integer``, ``number``, ``boolean``, else text) -- and that object is validated."""
+
+    def _json_image(self, method: str, url: str, body: bytes) -> bytes:
+        path = urllib.parse.urlsplit(url).path
+        host = self.host_map.get(urllib.parse.urlsplit(url).netloc, urllib.parse.urlsplit(url).netloc)
+        server_path = urllib.parse.urlsplit(self.spec["servers"][0]["url"]).path
+        item = self.spec["paths"].get(path.removeprefix(server_path), {})
+        rbody = (item.get(method.lower()) or {}).get("requestBody") or {}
+        if "$ref" in rbody:                                    # a shared request body
+            rbody = self.spec["components"]["requestBodies"][rbody["$ref"].rsplit("/", 1)[1]]
+        schema = (rbody.get("content") or {}).get("application/json", {}).get("schema", {})
+        if "$ref" in schema:
+            schema = self.spec["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]
+        props = schema.get("properties", {})
+        out: dict = {}
+        for k, v in urllib.parse.parse_qsl(body.decode(), keep_blank_values=True):
+            t = (props.get(k) or {}).get("type")
+            if "$ref" in (props.get(k) or {}):
+                t = self.spec["components"]["schemas"][props[k]["$ref"].rsplit("/", 1)[1]].get("type")
+            out[k] = (int(v) if t == "integer" else float(v) if t == "number" else v == "true" if t == "boolean" else v)
+        del host
+        return json.dumps(out).encode()
+
+    #: the answers whose result maps ids to an order that is, by the description's own ``oneOf``, both an open
+    #: and a closed order (a defect of the file: the two schemas are not exclusive); each one is checked as either
+    either_schemas: tuple[str, ...] = ("open", "closed")
+    either_paths: tuple[str, ...] = ("/private/QueryOrders",)
+
+    def response(self, method: str, url: str, headers: dict, body: bytes | None, status: int, text: str,
+                 resp_headers: dict | None = None) -> None:
+        path = urllib.parse.urlsplit(url).path
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        if status == 200 and isinstance(data, dict) and isinstance(data.get("error"), list) and data["error"]:
+            # the file types a non-empty ``error`` as an array of arrays (its ``error`` schema is an array of strings
+            # and each answer wraps it in another array): the strings are checked here, the rest as if it were empty
+            assert all(isinstance(e, str) and re.fullmatch(r"[EW][A-Za-z]+:.+", e) for e in data["error"]), data["error"]
+            text = json.dumps({**data, "error": []})
+        if status == 200 and any(path.endswith(p) for p in self.either_paths):
+            import jsonschema
+
+            data = json.loads(text)
+            assert isinstance(data.get("error"), list), f"{path}: no error list"
+            for txid, order in (data.get("result") or {}).items():
+                ok = False
+                for name in self.either_schemas:
+                    schema = {"$ref": f"#/components/schemas/{name}", "components": self.spec["components"]}
+                    if not list(jsonschema.Draft202012Validator(schema).iter_errors(order)):
+                        ok = True
+                        break
+                assert ok, f"{path}: order {txid} is neither an open nor a closed order by the description"
+            return
+        super().response(method, url, headers, body, status, text, resp_headers)
+
+    def _request(self, method: str, url: str, headers: dict, body: bytes | None):
+        if body is not None and "x-www-form-urlencoded" in headers.get("Content-Type", ""):
+            body = self._json_image(method, url, body)
+            headers = {**headers, "Content-Type": "application/json"}
+        return super()._request(method, url, headers, body)

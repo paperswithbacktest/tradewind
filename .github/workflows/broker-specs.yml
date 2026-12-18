@@ -17,13 +17,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -e ".[dev]" openapi-core hypothesis publicdotcom-py
+      - run: python -m pip install -e ".[dev]" openapi-core hypothesis pyyaml publicdotcom-py
       - name: fetch the public descriptions (no account, no key)
         id: fetch
         run: python tools/fetch_broker_specs.py --check
         continue-on-error: true
       - name: contract and simulated-server tests against the fresh files
-        run: pytest -q tests/test_spec_alpaca.py tests/test_spec_tradestation.py tests/test_spec_webull.py tests/test_spec_public.py tests/test_sim_alpaca.py tests/test_sim_tradestation.py tests/test_property_brokers.py tests/test_live_guards.py
+        run: pytest -q tests/test_spec_alpaca.py tests/test_spec_tradestation.py tests/test_spec_webull.py tests/test_spec_public.py tests/test_spec_kraken.py tests/test_spec_oanda.py tests/test_sim_alpaca.py tests/test_sim_tradestation.py tests/test_sim_kraken.py tests/test_sim_oanda.py tests/test_property_brokers.py tests/test_property_oanda.py tests/test_property_kraken.py tests/test_live_guards.py
       - name: fail when a description changed
         if: steps.fetch.outcome != 'success'
         run: |

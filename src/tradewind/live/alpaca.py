@@ -31,7 +31,7 @@ import queue
 import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 
 from .adapter import AdapterError
 from .guards import RateLimiter, RiskLimits
@@ -146,7 +146,10 @@ def _plain(d: Decimal) -> str:
 def quantity_text(qty: float) -> str:
     """The ``qty`` string: at most 9 decimals, as Alpaca keeps (extra decimals are truncated by it, so
     they are here, and the quantity the adapter counts is the one the broker holds)."""
-    q = _fixed(abs(qty)).quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
+    try:
+        q = _fixed(abs(qty)).quantize(Decimal("0.000000001"), rounding=ROUND_DOWN)
+    except InvalidOperation:                      # more digits than a decimal context holds (1e22): not a quantity
+        raise ValueError(f"a quantity of {qty:g} is not one Alpaca could take") from None
     if q <= 0:
         raise ValueError(f"a quantity of {qty:g} is below the 9 decimals Alpaca keeps")
     return _plain(q)
@@ -168,7 +171,10 @@ def price_text(price: float, what: str, crypto: bool, side: str | None = None) -
         return _plain(_fixed(price))
     exact = Decimal(repr(float(price)))
     tick = Decimal("0.01") if exact >= 1 else Decimal("0.0001")
-    nearest = exact.quantize(tick, rounding=ROUND_HALF_UP)
+    try:
+        nearest = exact.quantize(tick, rounding=ROUND_HALF_UP)
+    except InvalidOperation:                      # 1e30: more digits than a decimal context holds
+        raise ValueError(f"the {what} {price:g} is not a price Alpaca could take") from None
     if side is None or abs(nearest - exact) <= exact * Decimal("1e-12"):
         p = nearest
     else:
