@@ -29,7 +29,7 @@ dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "pyarrow>=14",    # pyarrow: the 
        "mcp>=2.4,<3; python_version >= '3.11'"]                   # mcp: the MCP server's tests
 ibkr = ["ib_async>=2.0"]
 # the local, read-only MCP server (docs/mcp.md); the MCP SDK needs Python 3.11
-mcp = ["mcp>=2.4,<3; python_version >= '3.11'", "ib_async>=2.0"]
+mcp = ["mcp>=2.4,<3; python_version >= '3.11'", "ib_async>=3.1; python_version >= '3.11'"]
 # the Alpaca trade_updates WebSocket (optional: REST polling needs nothing)
 alpaca = ["websockets>=12"]
 # Coinbase Advanced Trade: its keys sign ES256 JWTs (an elliptic curve the standard library lacks)
