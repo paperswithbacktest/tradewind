@@ -140,6 +140,7 @@ nav:
       - Public (no paper, preview only): brokers/public.md
       - FIX, generic (your transport): brokers/fix.md
       - Keeping IB Gateway running: keeping-ib-gateway-running.md
+      - Positions over MCP (read-only): mcp.md
   - Analyzers: analyzers.md
   - Plots and tear sheets: plots.md
   - Performance: performance.md
