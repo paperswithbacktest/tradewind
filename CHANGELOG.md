@@ -3,6 +3,48 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## 0.2.2 (2026-12-19)
+
+OANDA joins; Kraken is checked without an account.
+
+**Honest label: adapters validated against public specifications and simulated servers only; no
+live broker session.** No account, no key, no order and no authenticated call to any broker was
+involved. Interactive Brokers (paper, daily) is still the only broker proven in real.
+
+### Added
+
+- OANDA v20 (forex, metals, CFDs): `tradewind.live.oanda.OandaAdapter`. Practice by default;
+  production needs `live=True` **and** `TRADEWIND_OANDA_LIVE=1` (double lock). Experimental.
+- Kraken and OANDA checked against OANDA's Swagger file and Kraken's OpenAPI file, and against
+  simulated servers (`tests/test_spec_*`, `tests/test_sim_*`, `tests/test_property_*`). The OANDA
+  and Kraken specifications are part of the weekly `broker-specs` CI job.
+
+### Fixed
+
+- Kraken: a 5xx or 408 answer is ambiguous whatever its body; an order whose answer did not
+  arrive, or whose `cl_ord_id` Kraken already holds, is looked up by that id (open, then closed
+  orders) instead of being reported rejected, and is never sent again.
+- Kraken: `W...` entries of an answer are warnings, not refusals; a key refused (`EAPI:Invalid
+  key`, `Invalid signature`, HTTP 401/403) stops the session once; `EService: Throttled`, 429,
+  408 and 5xx on reads are waited out and asked again (`Retry-After` honoured); the resync reads
+  every page of the trade history; redirects are never followed (the key would go with them); a
+  failed balance check is a local refusal, not an exception out of `place`; a missing limit or
+  stop price is a `ValueError`; float noise no longer costs a satoshi.
+- Alpaca: a quantity or price too large for a decimal is refused instead of raising
+  `decimal.InvalidOperation` out of `place`.
+- The shared contract validator is strict: it fails on any undeclared query parameter (every
+  adapter passes). The shared REST client reads OANDA's `errorMessage` in error bodies.
+
+### Changed (behaviour)
+
+- Kraken: a buy limit price is rounded **down** to the tick and a sell limit price **up** (it was
+  rounded to the nearest tick, so a buy limit could rise above the price given).
+- Kraken: after a read refused for the key, **including a missing permission on one function**
+  (`EGeneral:Permission denied`), the whole session stays stopped until an explicit `connect()`.
+- `kraken.urllib_transport` is unchanged (it still returns `(status, text)`); `KrakenREST`
+  itself now defaults to the shared transport (an `HttpResponse` with headers, no redirects). A
+  custom two-value transport still works.
+
 ## 0.2.1 (2026-12-18)
 
 Broker adapters checked without an account: against the brokers' published API descriptions and
