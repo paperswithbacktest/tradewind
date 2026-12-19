@@ -3,82 +3,59 @@
 A release is a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` checks it (tag = version,
 clean-room guard, ruff, pytest, build, `twine check`, the wheel in an empty venv), runs the
 oracle probes and the similarity gate, then publishes to PyPI through trusted publishing. No
-one uploads by hand, and nothing is tagged without Édouard's go.
+one uploads by hand (no `twine upload`), and nothing is tagged without the maintainer's go. If
+`release.yml` fails, nothing is worked around: read the log, fix on `main`, tag again only with a
+new go.
 
-## Checklist for 0.0.3
+## Procedure followed for 0.2.1 and 0.2.2
 
-State on 29 Nov 2026, late (`main` = 912fcd2, #60 merged). Tick in the release pull request.
+1. **Release pull request** (`release/X.Y.Z`, from `origin/main`, nothing else in it):
+   - the version in **both** `pyproject.toml` and `src/tradewind/__init__.py` (`__version__`):
+     the tag guard reads the first, users read the second; search the tree for the previous
+     version number to catch any other occurrence;
+   - `CHANGELOG.md`: a section `## X.Y.Z (date)` (the text is proposed in the pull request that
+     brought the change, and states the honest label: what is validated, and against what);
+   - this file, if the procedure changed.
+2. **CI green** on the pull request (tests 3.10 and 3.12, pandas 3, tear sheets, `oracle`,
+   corpus oracle subset, similarity gate). Merge with a squash. Never widen the similarity
+   allow-list in the release pull request (`spec/similarity-allowlist.md`).
+3. **Tag**: an annotated tag on the merge commit, pushed (this starts `release.yml`):
 
-**Before the release pull request**
+       git tag -a vX.Y.Z -m "Tradewind X.Y.Z" <merge commit>
+       git push origin vX.Y.Z
 
-- [ ] The parity campaign on pwb-toolbox 0.1.54 is over (data host, `~/remeasure/parity0154`, ETA
-      Tuesday 1 Dec) and every divergence is explained in `parity_0154_divergences.md`; the count
-      goes into `CHANGELOG.md`. Nothing runs on the data host before then.
-- [ ] `CLEANROOM.md` has a row for every module changed since 0.0.2. **Missing today**: the pull
-      requests that touched `src/` without a row -- #28 (plots, tear sheets), #30, #31, #32, #36,
-      #37, #38 (live daily run, IB), #51, #52, #53 (live daily run, currency policy). Their
-      authors write the rows (sources consulted, decisions); none of these modules mirrors a
-      backtrader one, but the journal is per module, with no exception.
-- [ ] Reference benchmark: small case committed (`bench/small-mac-mini-20261129/`, done in the
-      benchmark pull request); the wide case runs on the data host after the parity campaign
-      (`tools/bench_wide_host.sh --check`, then without `--check`), results under
-      `bench/wide-*` and in `docs/performance.md`. Whether 0.0.3 waits for the wide case is
-      Édouard's call; the small case is enough to show nothing regressed.
+4. **Watch** `release.yml` to the end (`gh run watch`): `check`, `oracle`, `similarity`,
+   `publish` green.
+5. **Verify PyPI**: `https://pypi.org/project/tradewind/X.Y.Z/` exists; in a new venv,
+   `pip install tradewind==X.Y.Z`, then check `__version__`, import every connector module,
+   run a minimal backtest, and exercise each broker adapter that can be exercised **on a fixture
+   transport only** (paper or practice mode; never a network call with a credential). The
+   production lock must refuse without both `live=True` and the `TRADEWIND_<BROKER>_LIVE=1`
+   variable.
+6. **GitHub release** `vX.Y.Z` with the CHANGELOG section as its text (check whether the
+   workflow created it).
+7. **Notes**: the Notion cards of the engine and of the live sessions get a dated paragraph
+   (published version, links, what is not validable without an account); statuses are not
+   changed.
 
-**The release pull request** (`release/0.0.3`, from `main`)
+## Extra checks for a release that changes the backtest engine
 
-- [ ] Version `0.0.3` in **both** `pyproject.toml` and `src/tradewind/__init__.py`
-      (`__version__`); the tag guard reads the first, users read the second.
-- [ ] `CHANGELOG.md`: the 0.0.3 section dated, the parity count filled in, nothing after #58
-      left out (`git log v0.0.2..main --first-parent`).
-- [ ] Optional, Édouard's call: the classifier `Development Status :: 1 - Planning` becomes
-      `3 - Alpha` (the engine runs the catalogue).
-- [ ] CI green on the pull request: tests 3.10 and 3.12, pandas 3, tear sheets, the `oracle`
-      job (synthetic probes, reference benchmark small case: every scenario the same backtest
-      on both engines), the corpus oracle's CI subset (40/40), and the **similarity** gate
-      (`tools/similarity_gate.sh --control`: no range of 41 tokens or more outside the
-      reviewed allow-list, and the planted copy caught). `main` at 59e5b4b: all green.
-- [ ] Similarity review note: if the gate reports a new range, it is reviewed and the
-      allow-list updated in its own pull request first (`spec/similarity-allowlist.md`);
-      never widen the allow-list in the release pull request.
+These were the checks of 0.0.3 (engine releases); they still apply when the backtest results
+could change.
 
-**End-to-end test, on the release commit, before the tag**
+- The parity campaign against the current pwb-toolbox is over and every divergence is explained.
+- `CLEANROOM.md` has a row for every module changed since the previous release.
+- The end-to-end test on the release commit, before the tag, on the Mac, nothing else heavy
+  running:
 
-- [ ] On the Mac, outside 23:20-00:15, nothing else heavy running:
+      python3 tools/release/e2e.py --tradewind-ref origin/release/X.Y.Z --expect-version X.Y.Z
 
-          python3 tools/release/e2e.py --tradewind-ref origin/release/0.0.3 --expect-version 0.0.3
+  It builds the wheel, installs it in a throwaway venv **without backtrader**, and runs one real
+  card per class through the papers harness; its `report.md` must show every Tradewind run `ok`,
+  no backtrader module loaded, Tradewind = backtrader within 1e-9 at every bar.
+- After publication, the same cases on what PyPI serves:
 
-      It builds the wheel from that commit and pwb-toolbox #98 (`origin/feat/load-futures`)
-      from `~/dev/pwb/pwb-toolbox`, installs both in a throwaway venv under `/tmp` with the
-      campaign's pinned dependencies and **without backtrader** (never in `~/pwb-paper`), and
-      runs one real card per class through the papers harness: stocks, ETFs, forex, crypto
-      (papers `main`), futures with one contract per root and futures with
-      `{"root": ..., "ranks": (1, 2)}` (papers `feat/commodities-on-futures`). The four
-      non-futures cards also run on backtrader in a second venv, same data, same day.
-- [ ] `report.md` of the run: gate passed (every Tradewind run `ok`, no backtrader module
-      loaded, Tradewind = backtrader within 1e-9 at every bar, version 0.0.3); the column
-      against the catalogue's stored NAV read row by row -- a "to explain" row is explained
-      in the pull request (data revision, toolbox change since the stored run, or the spot
-      card the catalogue still stores for a futures card).
-- [ ] The wheel's sha256 in `report.md` noted in the pull request.
+      python3 tools/release/e2e.py --tradewind "tradewind==X.Y.Z" --expect-version X.Y.Z
 
-**pwb-toolbox #98**
-
-- [ ] Its `tradewind` extra becomes `tradewind>=0.0.3` (`tradewind.futures` and rank rules
-      are not in 0.0.2) and its CI pin `TRADEWIND_REF` moves to the release commit (a
-      separate decision because of the bit-for-bit parity tests). Merged **after** 0.0.3 is
-      on PyPI, then pwb-toolbox 0.1.55 follows its own release checklist.
-- [ ] Note for later: pwb-toolbox still lists `backtrader` in `install_requires`; the e2e
-      installs it `--no-deps` to prove Tradewind runs without it. Dropping it is part of the
-      engine switch (spec/12), not of 0.0.3.
-
-**Tag and publish** (Édouard's go)
-
-- [ ] Merge the release pull request; tag `v0.0.3` on the merge commit; push the tag.
-- [ ] `release.yml`: `check`, `oracle`, `similarity`, `publish` green; PyPI shows 0.0.3; the
-      wheel's sha256 on PyPI equals the CI artifact's.
-- [ ] After publication, the same cases on what PyPI serves:
-
-          python3 tools/release/e2e.py --tradewind "tradewind==0.0.3" --expect-version 0.0.3
-
-- [ ] Card « Moteur de backtest : Tradewind »: the publication box ticked with a dated note.
+- pwb-toolbox: its `tradewind` extra and CI pin move in their own pull request, after the version
+  is on PyPI.
