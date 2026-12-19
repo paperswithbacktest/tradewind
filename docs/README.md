@@ -89,6 +89,8 @@ code is on [Examples on real data](real-data-examples.md).
     proposed every evening, the account tracked against its backtest.
     [Live trading on Kraken](live-kraken.md) and [the daily run on Kraken](live-kraken-daily.md):
     crypto spot, the same engine and runner, orders validated by Kraken until armed.
+    [Positions over MCP](mcp.md): a local, read-only server that lets an assistant read
+    the paper account.
 18. [Reproducibility](reproducibility.md): the run fingerprint, what it guarantees and what
     it does not.
 19. [Tradewind vs Lean](tradewind-vs-lean.md): where Tradewind is at level, ahead and
