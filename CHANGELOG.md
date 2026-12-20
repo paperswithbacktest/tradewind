@@ -3,7 +3,7 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
-## Unreleased
+## 0.3.0 (2026-12-20)
 
 Gaps with QuantConnect Lean that the PWB catalogue needs. Everything is opt-in: a run that
 asks for none of it is unchanged.
