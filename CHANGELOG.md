@@ -19,7 +19,7 @@ asks for none of it is unchanged.
 - American options: `self.exercise(data)`, an opt-in `EarlyAssignment` rule for short
   contracts, and `options.american_price` (binomial tree).
 - `LSE`, `XETRA` and `EURONEXT` calendars.
-- `StopTrail` and `StopTrailLimit` orders fill, with `trailamount` / `trailpercent`, as observed
+- `optstrategy`: a parameter grid, run sequentially.\n- `StopTrail` and `StopTrailLimit` orders fill, with `trailamount` / `trailpercent`, as observed
   on the oracle (spec/02, "Trailing stops"); they used to raise at the fill.
 
 ## 0.2.2 (2026-12-19)

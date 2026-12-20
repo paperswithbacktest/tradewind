@@ -13,6 +13,8 @@ the event bus delivers the notifications, the strategy steps, analyzers step.
 from __future__ import annotations
 
 import contextlib
+import copy
+import itertools
 
 from . import indicator as _indicator
 from .broker import BackBroker
@@ -58,6 +60,7 @@ class Engine(ParamsBase):
         self._broker = BackBroker()
         self._broker._tw_env = self
         self.runstrats = []
+        self._tw_grid = []              # ``optstrategy``: (index in strats, args, kwargs)
         self._tw_running = None         # (clock, market, strategies) while the loop runs
         self._trace = None              # a list to record the phases of each slice (tests)
         self._actions_provider = None
@@ -149,8 +152,46 @@ class Engine(ParamsBase):
         self.strats.append((strategy, args, kwargs))
         return len(self.strats) - 1
 
-    def optstrategy(self, *args, **kwargs):
-        raise NotImplementedError("optstrategy is not part of Tradewind v0; see spec/01-scope.md")
+    def optstrategy(self, strategy, *args, **kwargs):
+        """A grid of parameters: every argument that is iterable (a list, a range, a tuple;
+        not a string) is one axis, the others are fixed. ``run`` then runs the whole engine
+        once per combination, one after the other (no processes: ``maxcpus`` is not used),
+        each on its own copy of the broker and the feeds, and returns ``[[strategy], ...]``
+        in the order of ``itertools.product``; read ``results[i][0].p`` and its
+        analyzers."""
+        self._tw_grid.append((len(self.strats), [_axis(a) for a in args],
+                              {k: _axis(v) for k, v in kwargs.items()}))
+        self.strats.append((strategy, (), {}))
+        return len(self.strats) - 1
+
+    def _tw_run_grid(self, kwargs) -> list:
+        """One run of a fresh copy of the engine per combination of the grid."""
+        axes = []
+        for _, args, kws in self._tw_grid:
+            axes.extend(args)
+            axes.extend(kws.values())
+        grid, self._tw_grid = self._tw_grid, []
+        previous, self.runstrats = self.runstrats, []
+        results = []
+        try:
+            for combo in itertools.product(*axes):
+                # the input tables are shared, everything a run changes is copied
+                memo = {id(d.p.dataname): d.p.dataname for d in self.datas}
+                inbox = self._broker.bus.inbox                      # a queue cannot be copied
+                memo[id(inbox)] = type(inbox)()
+                memo[id(self._fingerprint)] = None
+                engine = copy.deepcopy(self, memo)
+                values = iter(combo)
+                for index, args, kws in grid:
+                    cls = engine.strats[index][0]
+                    fixed = tuple(next(values) for _ in args)
+                    engine.strats[index] = (cls, fixed, {k: next(values) for k in kws})
+                results.extend(engine.run(**kwargs))
+                previous.append(engine.runstrats[0])
+        finally:
+            self._tw_grid = grid
+            self.runstrats = previous
+        return [[strategy] for strategy in results]
 
     def addanalyzer(self, ancls, *args, **kwargs):
         self.analyzers.append((ancls, args, kwargs))
@@ -301,6 +342,9 @@ class Engine(ParamsBase):
         return self._universe_provider
 
     def run(self, **kwargs):
+        if self._tw_grid:
+            self.runstrats = []
+            return self._tw_run_grid(kwargs)
         try:
             ctx = self._tw_open_run(kwargs)
             if ctx is None:
@@ -771,6 +815,13 @@ def _close_progress_bars(strategies) -> None:
                     # run's result or the exception being raised
                     with contextlib.suppress(Exception):
                         value.close()
+
+
+def _axis(value):
+    """One axis of an ``optstrategy`` grid: an iterable's values, else the value alone."""
+    if isinstance(value, (str, bytes)) or not hasattr(value, "__iter__"):
+        return (value,)
+    return tuple(value)
 
 
 def _check_normalization(mode) -> None:

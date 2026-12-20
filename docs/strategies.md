@@ -17,6 +17,19 @@ class MyStrategy(tw.Strategy):
 New code can also be written against the [typed API](typed-api.md): `tw.TypedStrategy`,
 parameters in a dataclass, typed events and orders, on the same engine.
 
+## Parameter grids
+
+```python
+engine.optstrategy(MyStrategy, fast=range(5, 20, 5), slow=[50, 100])
+results = engine.run()                     # one run per combination, one after the other
+best = max(results, key=lambda r: r[0].broker.getvalue())[0]
+print(best.p.fast, best.p.slow)
+```
+
+Each combination runs on its own copy of the engine as configured (feeds, cash, commissions,
+analyzers). There is no multiprocessing. The best cell of a grid is an optimistic estimate of
+what the parameters will do on other data.
+
 ## Parameters
 
 `params` is a tuple of `(name, default)` pairs or a dict. Values given to
