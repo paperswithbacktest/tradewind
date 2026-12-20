@@ -239,8 +239,12 @@ def main():
         return finish(work, meta, [], 0)
 
     # 3-4. venvs
+    toolbox = [tb["wheel"]]
+    name, version = os.path.basename(tb["wheel"]).split("-")[:2]
+    if name == "paperswithbacktest":  # cards written before the rename import pwb_toolbox
+        toolbox.append(f"pwb-toolbox=={version}")
     tw_py = make_venv(os.path.join(work, "venv-tradewind"), args.python, args.requirements, [tw_req],
-                      [tb["wheel"]])
+                      toolbox)
     probe = subprocess.run([tw_py, "-c", ("import importlib.metadata as m, tradewind, pwb; "
                             "print(tradewind.__version__, tradewind.__file__, m.version('paperswithbacktest'))")],
                            capture_output=True, text=True, check=True).stdout.split()
@@ -254,7 +258,7 @@ def main():
     bt_py = None
     if not args.no_backtrader and any(c["backtrader"] for c in cases):
         bt_py = make_venv(os.path.join(work, "venv-backtrader"), args.python, args.requirements,
-                          [ORACLE_ENGINE], [tb["wheel"]])
+                          [ORACLE_ENGINE], toolbox)
         has_tw = subprocess.run([bt_py, "-c", "import tradewind"], capture_output=True, check=False).returncode == 0
         meta["backtrader_env"] = {"python": bt_py, "engine": ORACLE_ENGINE, "tradewind_importable": has_tw}
     if args.stop_after == "venvs":
