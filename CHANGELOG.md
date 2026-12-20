@@ -14,6 +14,8 @@ asks for none of it is unchanged.
   per currency.
 - `broker.set_leverage` (margin and lot sizes), `set_financing` (carry / rollover) and
   `set_funding` (perpetual funding), for forex and crypto perpetuals.
+- `adddata` (and `add_options`) during a run: universe members and option contracts loaded
+  when needed.
 - `StopTrail` and `StopTrailLimit` orders fill, with `trailamount` / `trailpercent`, as observed
   on the oracle (spec/02, "Trailing stops"); they used to raise at the fill.
 

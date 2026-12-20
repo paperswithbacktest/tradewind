@@ -660,6 +660,12 @@ class BackBroker(BrokerBase):
                     seen.add(id(m))
                     self.cashbook.register_unsettled(m.unsettled)
 
+    def _tw_feed_added(self) -> None:
+        """A feed joined the run (``Engine.adddata`` during it)."""
+        self._accruals = self._needs_accruals()
+        self._refresh_cash_flags()
+        self._mark_cache = None
+
     def _needs_accruals(self) -> bool:
         if self._tw_cash_interest is not None or self._tw_carries:
             return True

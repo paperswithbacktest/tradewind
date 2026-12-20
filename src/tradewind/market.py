@@ -56,6 +56,7 @@ class MarketState:
     def __init__(self, feeds: Sequence, has_bar: np.ndarray | None = None):
         self.feeds = list(feeds)
         n = len(self.feeds)
+        self._room: dict[str, np.ndarray] = {}     # the grown arrays (``add``)
         lengths = np.array([len(f._dtnum) for f in self.feeds], dtype=np.int64)
         self.offsets = np.concatenate(([0], np.cumsum(lengths)[:-1])).astype(np.int64) if n else \
             np.zeros(0, dtype=np.int64)
@@ -79,6 +80,32 @@ class MarketState:
         self._cursors_of = [tuple(f.lines.cursors()) for f in self.feeds]
         self._all_cursors = [c for cursors in self._cursors_of for c in cursors]
         self.listed_all = bool(n == 0 or (self.length > 0).all())
+
+    def add(self, feed, past: int, has_bar: bool) -> None:
+        """A feed joining the run, ``past`` of its rows already gone. The arrays grow by
+        doubling; the lines of the feeds already there keep their views on the old ones,
+        whose values do not change."""
+        used = sum(len(f._dtnum) for f in self.feeds)
+        n = len(feed._dtnum)
+        for k, alias in enumerate(FIELDS):
+            buf = self._room.get(alias)
+            if buf is None or used + n > len(buf):
+                buf = self._room[alias] = np.empty(max(2 * (used + n), 1024))
+                buf[:used] = self.flat[alias][:used]
+            buf[used:used + n] = feed.lines[k].array
+            self.flat[alias] = buf[:used + n]
+            feed.lines[k].array = buf[used:used + n]
+        feed._dtnum = feed.lines.datetime.array
+        feed._arrays = {alias: feed.lines[k].array
+                        for k, alias in enumerate(feed.lines.getlinealiases()) if k}
+        self.feeds.append(feed)
+        self.offsets = np.append(self.offsets, used)
+        self.length = np.append(self.length, past)
+        self.has_bar = np.append(self.has_bar, has_bar)
+        cursors = tuple(feed.lines.cursors())
+        self._cursors_of.append(cursors)
+        self._all_cursors.extend(cursors)
+        self.listed_all = self.listed_all and past > 0
 
     # -- phase 2 -----------------------------------------------------------------------
     def step(self, s: TimeSlice) -> None:

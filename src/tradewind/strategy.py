@@ -114,6 +114,15 @@ class Strategy(ParamsBase):
         self.positions = _Positions(broker, self.datas) if broker is not None else {}
         self.datetime = _ClockLine(np.empty(0), "datetime", owner=self)
 
+    def _tw_add_data(self, data):
+        """A feed added during the run."""
+        i = len(self.datas)
+        self.datas.append(data)
+        setattr(self, f"data{i}", data)
+        setattr(self, f"data_{i}", data)
+        if data._name:
+            self.dnames[data._name] = data
+
     def _tw_start_clock(self, times):
         """The run's slice times, before the first slice (``Engine.run``)."""
         self.datetime = _ClockLine(np.asarray(times, dtype=np.float64), "datetime", owner=self)

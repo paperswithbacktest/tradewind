@@ -397,6 +397,11 @@ class FingerprintRecorder:
         self._rng_end = None
         self._built: RunFingerprint | None = None
 
+    def _feeds(self) -> list:
+        """The run's feeds, those added during it included (after the initial ones)."""
+        now = [sec.feed for sec in self._engine.broker.securities]
+        return now if now[:len(self._datas)] == self._datas else self._datas
+
     def set_strategies(self, strategies) -> None:
         """The strategies as built (their parameters resolved)."""
         self._strategies = [self._strategy_entry(s, args, kwargs)
@@ -465,7 +470,7 @@ class FingerprintRecorder:
         self._built = RunFingerprint(
             engine=engine_entry,
             environment=_environment_section(),
-            data=[feed_entry(d) for d in self._datas],
+            data=[feed_entry(d) for d in self._feeds()],
             provenance=canonical(dict(self._engine._provenance)),
             strategies=self._strategies,
             broker=self._broker,

@@ -15,6 +15,7 @@ from typing import ClassVar
 import numpy as np
 import pandas as pd
 
+from .clock import delivered_rows
 from .dateutils import date2num, stamps2num
 from .lines import Cursor, DatetimeLine, LineArithmetic, LineBuffer, Lines, in_build_stage
 from .params import ParamsBase
@@ -95,6 +96,10 @@ class DataBase(ParamsBase):
             hi = int(np.searchsorted(dtnum, date2num(self.p.todate), side="right"))
         dtnum = dtnum[lo:hi]
         arrays = {k: v[lo:hi] for k, v in arrays.items()}
+        self._tw_set_rows(dtnum, arrays)
+        self._started = True
+
+    def _tw_set_rows(self, dtnum: np.ndarray, arrays: dict) -> None:
         self._dtnum = dtnum
         self._arrays = arrays
         # the lines move together: one cursor for all (phase 2 moves it once)
@@ -110,7 +115,19 @@ class DataBase(ParamsBase):
         for alias, buf in zip(aliases, buffers):
             setattr(self, alias, buf)
         self.l = self.lines
-        self._started = True
+
+    def _tw_join(self, times: np.ndarray, now: float) -> tuple[int, bool]:
+        """Join a run at ``now`` (just started): keep the rows up to ``now`` as history and
+        the later ones that fall on the clock's ``times``, and stand on the last past row.
+        Returns how many rows are past and whether one is dated ``now``."""
+        dtnum = self._dtnum
+        rows = delivered_rows(dtnum)
+        keep = np.zeros(len(dtnum), dtype=bool)
+        keep[:rows] = (dtnum[:rows] <= now) | np.isin(dtnum[:rows], times)
+        self._tw_set_rows(dtnum[keep], {k: v[keep] for k, v in self._arrays.items()})
+        past = int(np.searchsorted(self._dtnum, now, side="right"))
+        self._cursor.i = past - 1
+        return past, bool(past and self._dtnum[past - 1] == now)
 
     def _advance_to(self, dtnum: float) -> bool:
         """Move to the bar dated ``dtnum`` if the feed has one; return whether it did."""
