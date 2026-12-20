@@ -12,6 +12,8 @@ asks for none of it is unchanged.
 
 - `broker.set_cash_interest(rate)`: interest on idle cash from a rate series (or a constant),
   per currency.
+- `broker.set_leverage` (margin and lot sizes), `set_financing` (carry / rollover) and
+  `set_funding` (perpetual funding), for forex and crypto perpetuals.
 - `StopTrail` and `StopTrailLimit` orders fill, with `trailamount` / `trailpercent`, as observed
   on the oracle (spec/02, "Trailing stops"); they used to raise at the fill.
 

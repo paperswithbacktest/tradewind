@@ -112,6 +112,7 @@ __all__ = [
     "corporate",
     "date2num",
     "feeds",
+    "forex",
     "futures",
     "ind",
     "indicators",

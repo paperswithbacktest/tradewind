@@ -20,6 +20,7 @@ Notifications are events on the broker's ``EventBus``, delivered at phase 12.
 from __future__ import annotations
 
 import collections
+import dataclasses
 import math
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
@@ -248,6 +249,9 @@ class BackBroker(BrokerBase):
         self._dtnum = 0.0
         self._accruals = False
         self._tw_cash_interest = None          # ``set_cash_interest``
+        self._tw_carries: dict = {}            # ``set_financing`` / ``set_funding``, by SecurityId
+        self._tw_lots: dict = {}               # ``set_leverage(lot=)``, by SecurityId
+        self._tw_forex_models: dict = {}
         self._prev_accrual = None
         self._mark_cache = None
         self._value = self.cash
@@ -466,6 +470,98 @@ class BackBroker(BrokerBase):
         self._accruals = True
         return interest
 
+    # -- forex and perpetuals (``tradewind.forex``) ----------------------------------------
+    def set_leverage(self, data, leverage: float, *, maintenance: float | None = None,
+                     lot: float | None = None, margin_call: bool = True):
+        """Trade ``data`` (a currency pair, a perpetual) on margin: a position may be worth
+        up to ``leverage`` times the equity, and below ``maintenance`` (a fraction of its
+        value, half the initial margin by default) a margin call cuts it. ``lot``: every
+        order size is rounded toward zero to a multiple of it (1 000 for a micro lot), an
+        order smaller than one lot is ``Rejected``. Call it after ``adddata``, before
+        ``run``. A position still passes its whole value through the cash, which turns
+        negative: a debit costs nothing unless ``set_margin`` or an interest model says so.
+        """
+        from .forex import ForexMargin
+
+        if not leverage >= 1:
+            raise ValueError("leverage is at least 1")
+        initial = 1.0 / leverage
+        if maintenance is None:
+            maintenance = initial / 2
+        # one model per pair of rates, so that a batch of orders shares the margin left
+        model = self._tw_forex_models.get((initial, maintenance))
+        if model is None:
+            model = self._tw_forex_models[(initial, maintenance)] = ForexMargin(initial, maintenance)
+        security = self._security(data)
+        self.set_models(data, buying_power=model)
+        if lot is not None:
+            if not lot > 0:
+                raise ValueError("lot is positive")
+            self._tw_lots[security.id] = float(lot)
+            self.set_properties(data, dataclasses.replace(security.properties, lot_size=float(lot)))
+        if margin_call and self.margin_call_model is None:
+            from .realistic import MarginCallModel
+
+            self.margin_call_model = MarginCallModel()
+        return model
+
+    def set_financing(self, data, long, short=None, *, day_count: int = 365):
+        """Credit (or charge) a position held on ``data`` for the calendar days it is held:
+        its notional at the previous close times an annual rate. ``long``: what a long
+        earns (negative: pays), such as the pair's interest differential, foreign minus
+        domestic; ``short``: what a short earns, ``-long`` by default. Rates as in
+        ``set_cash_interest``. Returns the ``forex.Financing`` (``total``: credited so far,
+        in the quote currency)."""
+        from .forex import Financing
+
+        return self._tw_add_carry(data, Financing(long, short, day_count))
+
+    def set_funding(self, data, rates):
+        """The funding payments of a perpetual: ``rates`` is a series ``{timestamp: rate}``;
+        at each payment a long pays ``notional x rate``, a short receives it. Returns the
+        ``forex.Funding``."""
+        from .forex import Funding
+
+        return self._tw_add_carry(data, Funding(rates))
+
+    def _tw_add_carry(self, data, carry):
+        security = self._security(data)
+        # one of each kind per security: setting it again replaces it
+        kept = [c for c in self._tw_carries.get(security.id, ()) if type(c) is not type(carry)]
+        self._tw_carries[security.id] = [*kept, carry]
+        self._accruals = True
+        return carry
+
+    def _tw_accrue_carries(self, s: TimeSlice) -> None:
+        """Phase 4: the positions held since the previous slice, before today's fills."""
+        prev = self._prev_accrual
+        if prev is None:
+            return
+        prev, now = int(prev), int(s.time)
+        for sid, carries in self._tw_carries.items():
+            security = self.securities[sid]
+            data = security.feed
+            quantity = self.getposition(data).size
+            if not quantity or not len(data):
+                continue
+            # the close of the previous slice: this bar's is not known yet
+            price = data.close[-1] if len(data) > 1 and s.has_bar[sid] else data.close[0]
+            notional = abs(quantity) * price * security.properties.contract_multiplier
+            for carry in carries:
+                amount = carry.flow(prev, now, quantity, notional)
+                if amount:
+                    self.cashbook.add(security.properties.quote_currency, amount)
+
+    def _tw_round_to_lot(self, order, lot: float) -> bool:
+        """Round the order's size to a multiple of ``lot``, toward zero (away from it for a
+        margin call, which must free enough); False when nothing is left."""
+        n = abs(order.size) / lot
+        n = math.ceil(n - 1e-9) if order.info.get("margin_call") else math.floor(n + 1e-9)
+        size = math.copysign(n * lot, order.size)
+        if size != order.size:
+            order.size = order.created.size = order.created.remsize = order.executed.remsize = size
+        return bool(n)
+
     # -- currencies ---------------------------------------------------------------------
     def set_account_currency(self, currency: str) -> None:
         """The currency of the cash, the value and ``getcash()`` (USD by default). Call it
@@ -565,7 +661,7 @@ class BackBroker(BrokerBase):
                     self.cashbook.register_unsettled(m.unsettled)
 
     def _needs_accruals(self) -> bool:
-        if self._tw_cash_interest is not None:
+        if self._tw_cash_interest is not None or self._tw_carries:
             return True
         sets = [s.models for s in self.securities] or [self.models]
         return any(not getattr(m.settlement, "noop_scan", False) or not getattr(m.shortable, "noop_fees", False)
@@ -927,6 +1023,12 @@ class BackBroker(BrokerBase):
         order.submit(self)
         self.orders.append(order)
         order._check = check
+        if self._tw_lots:
+            lot = self._tw_lots.get(security.id)
+            if lot is not None and not self._tw_round_to_lot(order, lot):
+                order.reject()
+                self.notify(order)
+                return order
         if not getattr(security.models.buying_power, "checksubmit", True):
             # Observed on the oracle (probe ``checksubmit_off``): without the pre-check an
             # order is accepted at once -- no Submitted notification, an Accepted one
@@ -1106,6 +1208,8 @@ class BackBroker(BrokerBase):
                     self.cashbook.add(self.cashbook.account_currency, -charged)
         if self._tw_cash_interest is not None:
             self._tw_cash_interest.accrue(self.cashbook, now)
+        if self._tw_carries:
+            self._tw_accrue_carries(s)
         self._prev_accrual = now
 
     def _borrow_fees(self, s: TimeSlice) -> None:

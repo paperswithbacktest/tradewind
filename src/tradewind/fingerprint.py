@@ -430,6 +430,11 @@ class FingerprintRecorder:
         if interest is not None:
             entry["cash_interest"] = {"day_count": interest.day_count,
                                       "rates": {str(k): canonical(v) for k, v in interest.rates.items()}}
+        if getattr(broker, "_tw_carries", None):
+            entry["carries"] = {broker.securities[sid].symbol: canonical(c)
+                                for sid, c in broker._tw_carries.items()}
+        if getattr(broker, "_tw_lots", None):
+            entry["lots"] = {broker.securities[sid].symbol: lot for sid, lot in broker._tw_lots.items()}
         # the providers, only when set (a run without them keeps its digest)
         actions = getattr(engine, "_actions_provider", None)
         if actions is not None:
