@@ -32,6 +32,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 _MARKET, _CLOSE, _LIMIT, _STOP, _STOPLIMIT = (Order.Market, Order.Close, Order.Limit, Order.Stop,
                                               Order.StopLimit)
+_STOPTRAIL, _STOPTRAILLIMIT = Order.StopTrail, Order.StopTrailLimit
 
 # -- 5.1 fees -------------------------------------------------------------------------------
 
@@ -206,6 +207,39 @@ class NextBarFillModel:
         return FillProposal(order.size, price)
 
     @staticmethod
+    def _trail_limit_price(order: Order, bar: Bar) -> float | None:
+        """A trailing stop-limit (spec/02, "Trailing stops"): the stop trails up to the bar
+        that touches it included, then a limit order stays. On the bar that touches it the limit fills at the
+        open if the bar opened beyond the stop and satisfies it; a limit on the far side of
+        the stop fills at the stop; one the market has yet to reach fills only if the bar
+        closes beyond it, having moved that way from its open."""
+        o, h, lo, c = bar.open, bar.high, bar.low, bar.close
+        buy = order.isbuy()
+        if not order.triggered:
+            stp, lim = order.price, order.pricelimit
+            price = None
+            if (o >= stp) if buy else (o <= stp):
+                order.triggered = True
+                price = NextBarFillModel._limit_after_trigger(buy, lim, bar)
+            elif (h >= stp) if buy else (lo <= stp):
+                order.triggered = True
+                if (lim >= stp) if buy else (lim <= stp):
+                    price = stp
+                elif (c < o and c <= lim) if buy else (c >= o and c >= lim):
+                    price = lim
+            if price is None:
+                # the bar that touches the stop still moves it; the later ones do not
+                order._tw_trail(c)
+            return price
+        return NextBarFillModel._limit_after_trigger(buy, order.pricelimit, bar)
+
+    @staticmethod
+    def _limit_after_trigger(buy: bool, lim: float, bar: Bar) -> float | None:
+        if buy:
+            return bar.open if bar.open <= lim else lim if bar.low <= lim else None
+        return bar.open if bar.open >= lim else lim if bar.high >= lim else None
+
+    @staticmethod
     def fill_price(order: Order, bar: Bar, slippage: SlippageModel, security=None) -> float | None:
         o, h, lo, c = bar.open, bar.high, bar.low, bar.close
         et = order.exectype
@@ -225,15 +259,18 @@ class NextBarFillModel:
             if o >= lim:
                 return slipped_in_bar(slippage, security, order, o, True, bar)
             return lim if h >= lim else None
-        if et == _STOP:
+        if et == _STOP or et == _STOPTRAIL:
             stp = order.price
-            if order.isbuy():
-                if o >= stp:
-                    return slipped_in_bar(slippage, security, order, o, True, bar)
-                return slipped_in_bar(slippage, security, order, stp, False, bar) if h >= stp else None
-            if o <= stp:
+            buy = order.isbuy()
+            if (o >= stp) if buy else (o <= stp):
                 return slipped_in_bar(slippage, security, order, o, True, bar)
-            return slipped_in_bar(slippage, security, order, stp, False, bar) if lo <= stp else None
+            if (h >= stp) if buy else (lo <= stp):
+                return slipped_in_bar(slippage, security, order, stp, False, bar)
+            if et == _STOPTRAIL:
+                order._tw_trail(c)
+            return None
+        if et == _STOPTRAILLIMIT:
+            return NextBarFillModel._trail_limit_price(order, bar)
         if et == _STOPLIMIT:
             stp, lim = order.price, order.pricelimit
             if not order.triggered:
@@ -688,6 +725,10 @@ class OracleCorporateActions:
                 order.price = order.price / ratio
             if order.pricelimit is not None:
                 order.pricelimit = order.plimit = order.pricelimit / ratio
+            if order.trailamount:
+                order.trailamount = order.trailamount / ratio
+            if order._tw_limit_offset:
+                order._tw_limit_offset = order._tw_limit_offset / ratio
         # the open trade counts the same holding in new shares: size x r, price / r
         trade = broker.trades.get(security.feed)
         if trade is not None and trade.isopen:

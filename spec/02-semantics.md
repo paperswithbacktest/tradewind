@@ -273,6 +273,23 @@ that no parity run had exercised were probed on both engines (black box; probes 
 | Commission: percentage or fixed per share via `setcommission`; pwb-toolbox's `SpreadImpactCommission` as a `CommInfoBase` | kept | the interface pwb-toolbox implements is part of the contract |
 | Settlement: cash is available the instant a fill happens | corrected (new) | T+n settlement model, default T+0 in compat |
 
+## Trailing stops
+
+`StopTrail` and `StopTrailLimit`, observed on the oracle as a black box (backtrader 1.9.78.123;
+created prices, statuses and fills printed by scratch probes, 20 000 random one-order paths).
+
+| behaviour | rule |
+|---|---|
+| start | the stop is a trail from `price`, else `plimit`, else the close of the bar the order is made on: below it for a sell, above for a buy |
+| trail | `trailamount`, else `trailpercent` of the reference (`trailamount` wins); neither: no distance |
+| move | a bar is first checked against the stop, then the stop goes to a trail from its close if that is closer to the market; never back. `order.created.price` shows it |
+| trail limit | the limit stays `price - plimit` away from the stop |
+| touched | `StopTrail` fills like `Stop`. A trail limit moves once more at the touching bar if it did not fill, then stays |
+| touching bar of a trail limit | opened beyond the stop: a limit order from the open. Otherwise, a limit on the far side of the stop fills at the stop; one still ahead fills only if the bar closes beyond it, rising (or flat) for a sell, falling for a buy |
+
+The plain `StopLimit` differs from the oracle on the touching bar (Tradewind fills at the limit
+price, even outside the bar): unchanged here, to be decided apart.
+
 ## Notifications
 
 | behaviour | kept / corrected | note |

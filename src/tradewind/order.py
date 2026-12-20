@@ -96,9 +96,11 @@ class Order:
     # the members of a one-cancels-others group share one list (``oco=``)
     _tw_oco: list | None = None
     _tw_spread = None                   # a futures all-or-none group (spec/09 § 11.3)
+    trailamount = trailpercent = None   # ``StopTrail`` / ``StopTrailLimit``
+    _tw_limit_offset = 0.0              # stop minus limit, kept while the stop trails
 
     def __init__(self, owner, data, size, price=None, plimit=None, exectype=None, valid=None,
-                 ordtype=None, tradeid=0, info=None, **kwargs):
+                 ordtype=None, tradeid=0, info=None, trailamount=None, trailpercent=None, **kwargs):
         self.ref = next(_refs)
         self.owner = owner
         self.data = data
@@ -117,6 +119,8 @@ class Order:
         cprice = price if price is not None else _close_now(data)
         self.created = OrderData(size=size, price=cprice, pricelimit=plimit if plimit is not None else cprice,
                                  remsize=size)
+        if self.exectype in (Order.StopTrail, Order.StopTrailLimit):
+            self._tw_start_trail(data, price, plimit, trailamount, trailpercent)
         self.executed = OrderData(remsize=size)
         self.info = dict(info or {})
         self.info.update(kwargs)
@@ -127,6 +131,37 @@ class Order:
         self.triggered = False
         self._check = True
         self._status_log = [Order.Created]
+
+    # -- trailing stops ---------------------------------------------------------
+    # Observed on the oracle as a black box (order prices, statuses and fills printed by
+    # scratch probes; spec/02 "Trailing stops"): the stop starts a trail away from ``price``
+    # (else ``plimit``, else the close), ``trailamount`` taking precedence over
+    # ``trailpercent``; after a bar that does not touch it, it moves to a trail away from the
+    # close when that is closer to the market, never back.
+    def _tw_start_trail(self, data, price, plimit, trailamount, trailpercent):
+        self.trailamount, self.trailpercent = trailamount, trailpercent
+        ref = price if price is not None else plimit if plimit is not None else _close_now(data)
+        self.price = self.created.price = self._tw_trail_from(ref)
+        if self.exectype == Order.StopTrailLimit:
+            self._tw_limit_offset = ref - (plimit if plimit is not None else ref)
+            self.pricelimit = self.plimit = self.price - self._tw_limit_offset
+            self.created.pricelimit = self.pricelimit
+        else:
+            self.created.pricelimit = plimit if plimit is not None else ref
+
+    def _tw_trail_from(self, ref):
+        if self.trailamount:
+            trail = self.trailamount
+        else:
+            trail = ref * self.trailpercent if self.trailpercent else 0.0
+        return ref + trail if self.isbuy() else ref - trail
+
+    def _tw_trail(self, close):
+        stop = self._tw_trail_from(close)
+        if (stop < self.price) if self.isbuy() else (stop > self.price):
+            self.price = self.created.price = stop
+            if self.exectype == Order.StopTrailLimit:
+                self.pricelimit = self.plimit = self.created.pricelimit = stop - self._tw_limit_offset
 
     # -- queries ----------------------------------------------------------------
     def isbuy(self) -> bool:

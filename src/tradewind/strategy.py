@@ -237,7 +237,8 @@ class Strategy(ParamsBase):
         if not size:
             return None
         order = self.broker.buy(self, data, size=abs(size), price=price, plimit=plimit, exectype=exectype,
-                                valid=valid, tradeid=tradeid, oco=oco, **kwargs)
+                                valid=valid, tradeid=tradeid, oco=oco, trailamount=trailamount,
+                                trailpercent=trailpercent, **kwargs)
         self._tw_orders.append(order)
         return order
 
@@ -249,7 +250,8 @@ class Strategy(ParamsBase):
         if not size:
             return None
         order = self.broker.sell(self, data, size=abs(size), price=price, plimit=plimit, exectype=exectype,
-                                 valid=valid, tradeid=tradeid, oco=oco, **kwargs)
+                                 valid=valid, tradeid=tradeid, oco=oco, trailamount=trailamount,
+                                 trailpercent=trailpercent, **kwargs)
         self._tw_orders.append(order)
         return order
 

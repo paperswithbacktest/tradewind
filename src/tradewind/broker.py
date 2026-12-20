@@ -897,7 +897,8 @@ class BackBroker(BrokerBase):
             tradeid=0, oco=None, trailamount=None, trailpercent=None, parent=None, transmit=True,
             histnotify=False, _checksubmit=True, **kwargs):
         order = BuyOrder(owner=owner, data=data, size=abs(size), price=price, plimit=plimit,
-                         exectype=exectype, valid=valid, tradeid=tradeid, **kwargs)
+                         exectype=exectype, valid=valid, tradeid=tradeid, trailamount=trailamount, trailpercent=trailpercent,
+                         **kwargs)
         if oco is not None:
             self._tw_link_oco(order, oco)
         return self.submit(order, check=_checksubmit)
@@ -906,7 +907,8 @@ class BackBroker(BrokerBase):
              tradeid=0, oco=None, trailamount=None, trailpercent=None, parent=None, transmit=True,
              histnotify=False, _checksubmit=True, **kwargs):
         order = SellOrder(owner=owner, data=data, size=-abs(size), price=price, plimit=plimit,
-                          exectype=exectype, valid=valid, tradeid=tradeid, **kwargs)
+                          exectype=exectype, valid=valid, tradeid=tradeid, trailamount=trailamount, trailpercent=trailpercent,
+                          **kwargs)
         if oco is not None:
             self._tw_link_oco(order, oco)
         return self.submit(order, check=_checksubmit)
@@ -1178,9 +1180,9 @@ class BackBroker(BrokerBase):
     @staticmethod
     def _check_price(order, data):
         et = order.exectype
-        if et in (Order.Limit, Order.StopLimit) and order.pricelimit is not None:
-            return order.pricelimit if et == Order.StopLimit else order.price
-        if et in (Order.Stop,) and order.price is not None:
+        if et in (Order.Limit, Order.StopLimit, Order.StopTrailLimit) and order.pricelimit is not None:
+            return order.price if et == Order.Limit else order.pricelimit
+        if et in (Order.Stop, Order.StopTrail) and order.price is not None:
             return order.price
         if et == Order.Limit and order.price is not None:
             return order.price
