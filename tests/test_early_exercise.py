@@ -98,6 +98,6 @@ def test_time_value_or_no_model_keeps_the_short_until_expiry():
 
 def test_a_call_is_assigned_before_a_dividend_worth_more_than_its_time_value():
     model = EarlyAssignment(dividends={dt.date(2024, 1, 6): 1.5})
-    broker, seen = run(11.0, sell_once, assignment=model)
+    _, seen = run(11.0, sell_once, assignment=model)
     # decided at the close of 5 January, applied on the 6th
     assert seen[4] == (-1, 0) and seen[5] == (0, -100)

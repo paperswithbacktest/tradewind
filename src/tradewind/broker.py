@@ -32,7 +32,14 @@ from .clock import ALWAYS_OPEN, TimeSlice
 from .comminfo import CommInfoBase, CommissionInfo
 from .dateutils import num2date
 from .events import CorporateActionEvent, EventBus, OrderEvent, TradeEvent
-from .margin import CashAccountBuyingPower, CashInterest, MarginInterest, MarginLedger, RegTMargin, RegTMarginCall
+from .margin import (
+    CashAccountBuyingPower,
+    CashInterest,
+    MarginInterest,
+    MarginLedger,
+    RegTMargin,
+    RegTMarginCall,
+)
 from .market import MarketState, PortfolioState
 from .models import (
     BatchState,

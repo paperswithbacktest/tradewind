@@ -34,11 +34,11 @@ def test_leverage_lets_a_position_exceed_the_cash():
     closes = [1.1] * 5
     broker, data, (order,), _, _ = run(closes, lambda b, d: None, size=100_000)
     assert order.status == order.Margin
-    broker, data, (order,), _, _ = run(closes, lambda b, d: b.set_leverage(d, 30), size=100_000)
+    broker, _, (order,), _, _ = run(closes, lambda b, d: b.set_leverage(d, 30), size=100_000)
     assert order.status == order.Completed
     assert broker.getvalue() == pytest.approx(10_000)
     assert broker.getcash() == pytest.approx(10_000 - 110_000)
-    broker, data, (order,), _, _ = run(closes, lambda b, d: b.set_leverage(d, 10), size=100_000)
+    broker, _, (order,), _, _ = run(closes, lambda b, d: b.set_leverage(d, 10), size=100_000)
     assert order.status == order.Margin
 
 
@@ -50,7 +50,7 @@ def test_margin_call_cuts_the_position():
 
 
 def test_lots_round_the_size_down_and_reject_less_than_one():
-    setup = lambda b, d: b.set_leverage(d, 30, lot=1000)   # noqa: E731
+    setup = lambda b, d: b.set_leverage(d, 30, lot=1000)
     broker, data, (order,), _, _ = run([1.1] * 5, setup, size=12_345)
     assert order.executed.size == 12_000 and order.status == order.Completed
     broker, data, (order,), _, _ = run([1.1] * 5, setup, size=999)
@@ -62,8 +62,8 @@ def test_lots_round_the_size_down_and_reject_less_than_one():
 @pytest.mark.parametrize("side, sign", [("buy", 1), ("sell", -1)])
 def test_financing_pays_calendar_days_on_the_previous_close(side, sign):
     closes = [1.0, 1.0, 1.2, 1.3, 1.3]
-    setup = lambda b, d: (b.set_leverage(d, 30), b.set_financing(d, 0.0365))[1]   # noqa: E731
-    broker, data, _, carry, _ = run(closes, setup, size=10_000, side=side)
+    setup = lambda b, d: (b.set_leverage(d, 30), b.set_financing(d, 0.0365))[1]
+    broker, _, _, carry, _ = run(closes, setup, size=10_000, side=side)
     # filled on Friday at 1.0; nights to Monday (3 days, at 1.0), Tuesday (1.2), Wednesday (1.3)
     expected = sign * (10_000 * 1.0 * 3 + 10_000 * 1.2 + 10_000 * 1.3) * 0.0001
     assert carry.total == pytest.approx(expected)
