@@ -8,6 +8,10 @@ compatible API, and every such break is listed here and in `docs/migrating-from-
 Gaps with QuantConnect Lean that the PWB catalogue needs. Everything is opt-in: a run that
 asks for none of it is unchanged.
 
+**Honest label: the new features are validated by the test suite (trailing stops also against
+behaviour observed on the oracle). No catalogue strategy has been ported to them yet. Existing
+runs are unchanged: six catalogue cards, end to end.**
+
 ### Added
 
 - `broker.set_cash_interest(rate)`: interest on idle cash from a rate series (or a constant),
