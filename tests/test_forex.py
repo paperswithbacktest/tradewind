@@ -32,7 +32,7 @@ def run(closes, setup, size=None, cash=10_000.0, side="buy"):
 
 def test_leverage_lets_a_position_exceed_the_cash():
     closes = [1.1] * 5
-    broker, data, (order,), _, _ = run(closes, lambda b, d: None, size=100_000)
+    broker, _, (order,), _, _ = run(closes, lambda b, d: None, size=100_000)
     assert order.status == order.Margin
     broker, _, (order,), _, _ = run(closes, lambda b, d: b.set_leverage(d, 30), size=100_000)
     assert order.status == order.Completed
