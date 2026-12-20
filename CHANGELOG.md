@@ -3,6 +3,16 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## Unreleased
+
+Gaps with QuantConnect Lean that the PWB catalogue needs. Everything is opt-in: a run that
+asks for none of it is unchanged.
+
+### Added
+
+- `broker.set_cash_interest(rate)`: interest on idle cash from a rate series (or a constant),
+  per currency.
+
 ## 0.2.2 (2026-12-19)
 
 OANDA joins; Kraken is checked without an account.

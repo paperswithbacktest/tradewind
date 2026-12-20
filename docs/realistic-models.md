@@ -152,6 +152,27 @@ checked against the cash really left, and the sales still queued at the same ope
 at the check and at the fill. A run the oracle never refuses is the oracle's run bit for bit.
 `set_margin("oracle")` puts the default account back, carry included.
 
+## Interest on idle cash
+
+`set_cash_interest` credits the positive cash balance at a rate that changes over time, so a
+strategy no longer needs `add_cash` for its cash yield:
+
+```python
+import tradewind as tw
+from tradewind.margin import RateSeries
+
+bills = RateSeries(tbill_series, percent=True)      # pandas Series indexed by date
+interest = engine.broker.set_cash_interest(bills)   # or a number: 0.04
+engine.run()
+interest.earned["USD"]
+```
+
+At each new date the balance earns the previous date's rate, ACT/365 (`day_count=` to
+change), for the calendar days elapsed: a weekend pays three days. The interest is in the
+cash at once. A negative balance is left to `set_margin` or `FlatMarginInterest`, and short
+proceeds count in the cash. `currency="EUR"` gives another balance of the cash book its own
+rate. Off by default.
+
 ## Borrowing shares
 
 ```python

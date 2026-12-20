@@ -426,6 +426,10 @@ class FingerprintRecorder:
                  "starting_cash": float(broker.cash), "params": canonical(broker.p._getkwargs()),
                  "coo": bool(getattr(broker, "_coo", False)), "comminfo": comminfo, "models": models,
                  "hours": hours, "pending_cash": canonical(list(getattr(broker, "_cash_addition", [])))}
+        interest = getattr(broker, "_tw_cash_interest", None)
+        if interest is not None:
+            entry["cash_interest"] = {"day_count": interest.day_count,
+                                      "rates": {str(k): canonical(v) for k, v in interest.rates.items()}}
         # the providers, only when set (a run without them keeps its digest)
         actions = getattr(engine, "_actions_provider", None)
         if actions is not None:

@@ -30,7 +30,7 @@ from .cashbook import CashBook
 from .clock import ALWAYS_OPEN, TimeSlice
 from .comminfo import CommInfoBase, CommissionInfo
 from .events import CorporateActionEvent, EventBus, OrderEvent, TradeEvent
-from .margin import CashAccountBuyingPower, MarginInterest, MarginLedger, RegTMargin, RegTMarginCall
+from .margin import CashAccountBuyingPower, CashInterest, MarginInterest, MarginLedger, RegTMargin, RegTMarginCall
 from .market import MarketState, PortfolioState
 from .models import (
     BatchState,
@@ -247,6 +247,7 @@ class BackBroker(BrokerBase):
         self._now: Timestamp = np.int64(0)
         self._dtnum = 0.0
         self._accruals = False
+        self._tw_cash_interest = None          # ``set_cash_interest``
         self._prev_accrual = None
         self._mark_cache = None
         self._value = self.cash
@@ -445,6 +446,26 @@ class BackBroker(BrokerBase):
         ledger = getattr(self, "_tw_margin_ledger", None)
         return None if ledger is None else ledger.report()
 
+    def set_cash_interest(self, rate, *, currency: str | None = None, day_count: int = 365):
+        """Credit interest on the idle cash from a rate series: at each new date, the positive
+        balance of ``currency`` (the account's by default) earns ``rate`` of the previous
+        date, ``balance * rate * days / day_count``. ``rate``: an annual fraction (0.045),
+        a ``RateSeries`` (``percent=True`` for a series in percent), a pandas Series indexed
+        by date, or ``callable(ns)``; ``None`` removes it. Call once per currency. Returns the
+        ``margin.CashInterest``, whose ``earned`` sums what was credited. Composes with
+        ``set_margin`` (debits); do not combine with ``FlatMarginInterest(credit_rate=)``.
+        """
+        interest = self._tw_cash_interest
+        if interest is None:
+            interest = self._tw_cash_interest = CashInterest(day_count)
+        interest.day_count = day_count
+        interest.set_rate(rate, currency)
+        if currency is not None and currency != self.cashbook.account_currency:
+            self.cashbook.ensure(currency)
+            self._refresh_cash_flags()
+        self._accruals = True
+        return interest
+
     # -- currencies ---------------------------------------------------------------------
     def set_account_currency(self, currency: str) -> None:
         """The currency of the cash, the value and ``getcash()`` (USD by default). Call it
@@ -544,6 +565,8 @@ class BackBroker(BrokerBase):
                     self.cashbook.register_unsettled(m.unsettled)
 
     def _needs_accruals(self) -> bool:
+        if self._tw_cash_interest is not None:
+            return True
         sets = [s.models for s in self.securities] or [self.models]
         return any(not getattr(m.settlement, "noop_scan", False) or not getattr(m.shortable, "noop_fees", False)
                    or not getattr(m.margin_interest, "noop_accrue", False) for m in sets)
@@ -1079,6 +1102,8 @@ class BackBroker(BrokerBase):
                 charged = m.accrue(self.cashbook, self.portfolio, now)
                 if charged:
                     self.cashbook.add(self.cashbook.account_currency, -charged)
+        if self._tw_cash_interest is not None:
+            self._tw_cash_interest.accrue(self.cashbook, now)
         self._prev_accrual = now
 
     def _borrow_fees(self, s: TimeSlice) -> None:
