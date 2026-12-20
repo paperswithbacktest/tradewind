@@ -9,7 +9,7 @@ network). The shape -- weekly sessions, a list of holidays, early closes per exc
 follows QuantConnect Lean's ``MarketHoursDatabase`` / ``SecurityExchangeHours`` (Apache 2.0,
 read as a specification, see ``NOTICE``); the code and the rules are Tradewind's own.
 
-Four calendars ship:
+Seven calendars ship:
 
 * ``NYSE`` -- 09:30-16:00 America/New_York, 13:00 early closes. Holidays from 1971 (the
   Monday-holiday rules) with the special closures since then; early closes from 1993.
@@ -23,6 +23,10 @@ Four calendars ship:
   schedules: the one-off changes (Good Fridays with a jobs report, days of mourning) are
   not encoded.
 * ``CRYPTO`` -- every day, 00:00-24:00 UTC.
+* ``LSE``, ``XETRA``, ``EURONEXT`` -- London 08:00-16:30, Frankfurt and Paris 09:00-17:30, in
+  local time, rules of 2000-2002 on (earlier years follow them too, which is not what the
+  exchanges did). Asian exchanges, whose holidays follow lunar and equinox dates and yearly
+  decrees, are not shipped.
 
 The engine's default stays ``clock.AlwaysOpen`` (the oracle's: daily bars carry dates only);
 a calendar is opt-in through ``Engine.set_hours`` and ``clock.ExchangeClock``.
@@ -222,6 +226,79 @@ def _zone(tz):
     return ZoneInfo(tz)
 
 
+# -- Europe ----------------------------------------------------------------------------------
+def _dates(*days: str) -> tuple[_dt.date, ...]:
+    return tuple(_dt.date.fromisoformat(d) for d in days)
+
+
+#: One-off London bank holidays since 2000 (jubilees, royal wedding, funeral, coronation).
+_LSE_SPECIAL = _dates("1999-12-31", "2002-06-03", "2002-06-04", "2011-04-29", "2012-06-04",
+                      "2012-06-05", "2022-06-02", "2022-06-03", "2022-09-19", "2023-05-08")
+#: Years whose May bank holidays were moved off their usual Monday.
+_LSE_MOVED = {(2002, "spring"), (2012, "spring"), (2020, "early"), (2022, "spring")}
+
+
+def lse_holidays(year: int) -> frozenset[_dt.date]:
+    """London Stock Exchange: the bank holidays of England (rules of 2000 on)."""
+    new_year = _dt.date(year, 1, 1)
+    new_year += _dt.timedelta(days=(7 - new_year.weekday()) % 7 if new_year.weekday() >= SAT else 0)
+    days = {new_year, easter(year) - _dt.timedelta(days=2), easter(year) + _dt.timedelta(days=1),
+            nth_weekday(year, 8, MON, -1)}
+    days.add(_dt.date(2020, 5, 8) if (year, "early") in _LSE_MOVED else nth_weekday(year, 5, MON, 1))
+    if (year, "spring") not in _LSE_MOVED:
+        days.add(nth_weekday(year, 5, MON, -1))
+    # Christmas and Boxing Day: a weekend one moves to the next free weekday
+    day = _dt.date(year, 12, 25)
+    for fixed in (day, day + _dt.timedelta(days=1)):
+        moved = fixed
+        while moved.weekday() >= SAT or moved in days:
+            moved += _dt.timedelta(days=1)
+        days.add(moved)
+    days.update(d for d in _LSE_SPECIAL if d.year == year)
+    return frozenset(d for d in days if d.weekday() < SAT)
+
+
+def lse_early_closes(year: int) -> dict[_dt.date, _dt.time]:
+    """The 12:30 closes of Christmas Eve and New Year's Eve (the last trading day before)."""
+    closed = lse_holidays(year)
+    out = {}
+    for d in (_dt.date(year, 12, 24), _dt.date(year, 12, 31)):
+        while d.weekday() >= SAT or d in closed:
+            d -= _dt.timedelta(days=1)
+        out[d] = _dt.time(12, 30)
+    return out
+
+
+def euronext_holidays(year: int) -> frozenset[_dt.date]:
+    """Euronext cash markets (TARGET days, rules of 2002 on)."""
+    days = {_dt.date(year, 1, 1), easter(year) - _dt.timedelta(days=2),
+            easter(year) + _dt.timedelta(days=1), _dt.date(year, 5, 1), _dt.date(year, 12, 25),
+            _dt.date(year, 12, 26)}
+    return frozenset(d for d in days if d.weekday() < SAT)
+
+
+def euronext_early_closes(year: int) -> dict[_dt.date, _dt.time]:
+    """The 14:05 closes of 24 and 31 December."""
+    return {d: _dt.time(14, 5) for d in (_dt.date(year, 12, 24), _dt.date(year, 12, 31))
+            if d.weekday() < SAT}
+
+
+#: German holidays on which Xetra closed only some years: Whit Monday, German Unity Day and
+#: Reformation Day 2017.
+_XETRA_SPECIAL = _dates("2007-05-28", "2014-10-03", "2015-05-25", "2016-05-16", "2016-10-03",
+                        "2017-06-05", "2017-10-03", "2017-10-31", "2018-05-21", "2018-10-03",
+                        "2019-06-10", "2019-10-03", "2020-06-01", "2021-05-24")
+
+
+def xetra_holidays(year: int) -> frozenset[_dt.date]:
+    """Xetra (Frankfurt), rules of 2002 on: the Euronext days, 24 and 31 December, and the
+    German holidays of particular years."""
+    days = set(euronext_holidays(year))
+    days.update((_dt.date(year, 12, 24), _dt.date(year, 12, 31)))
+    days.update(d for d in _XETRA_SPECIAL if d.year == year)
+    return frozenset(d for d in days if d.weekday() < SAT)
+
+
 class ExchangeCalendar:
     """The hours of one place (spec/05 § 6.1 ``ExchangeHours``).
 
@@ -388,7 +465,23 @@ CRYPTO = ExchangeCalendar(
     weekdays=range(7), description="every day, 00:00-24:00 UTC",
 )
 
-CALENDARS: dict[str, ExchangeCalendar] = {c.name: c for c in (NYSE, NASDAQ, CME, CRYPTO)}
+LSE = ExchangeCalendar(
+    "LSE", "Europe/London", _dt.time(8, 0), _dt.time(16, 30),
+    holidays=lse_holidays, early_closes=lse_early_closes,
+    description="London Stock Exchange, regular session",
+)
+XETRA = ExchangeCalendar(
+    "XETRA", "Europe/Berlin", _dt.time(9, 0), _dt.time(17, 30), holidays=xetra_holidays,
+    description="Xetra (Frankfurt), regular session",
+)
+EURONEXT = ExchangeCalendar(
+    "EURONEXT", "Europe/Paris", _dt.time(9, 0), _dt.time(17, 30),
+    holidays=euronext_holidays, early_closes=euronext_early_closes,
+    description="Euronext Paris / Amsterdam / Brussels, regular session",
+)
+
+CALENDARS: dict[str, ExchangeCalendar] = {
+    c.name: c for c in (NYSE, NASDAQ, CME, CRYPTO, LSE, XETRA, EURONEXT)}
 
 
 def get_calendar(name: str) -> ExchangeCalendar:
@@ -403,16 +496,22 @@ __all__ = [
     "CALENDARS",
     "CME",
     "CRYPTO",
+    "EURONEXT",
+    "LSE",
     "NASDAQ",
     "NYSE",
+    "XETRA",
     "ExchangeCalendar",
     "SessionTable",
     "cme_early_closes",
     "cme_holidays",
     "easter",
+    "euronext_holidays",
     "get_calendar",
+    "lse_holidays",
     "nth_weekday",
     "nyse_early_closes",
     "nyse_holidays",
     "observed",
+    "xetra_holidays",
 ]

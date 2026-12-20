@@ -5,6 +5,9 @@ of exchanges: daily bars carry dates only. That is backtrader's behaviour, and e
 strategy written for it runs on it unchanged. Exchange calendars, a clock in the hours of
 one place and timers in the exchange's time are **opt-in**.
 
+`LSE`, `XETRA` and `EURONEXT` also ship (London, Frankfurt, Paris hours, rules of 2000-2002
+on). No Asian exchange yet: at daily resolution the default union clock serves them.
+
 ## The default clock
 
 Before the first bar the engine merges the dates of every feed into one sorted clock; each

@@ -94,7 +94,7 @@ def test_protocol_and_registry():
         assert isinstance(hours, ExchangeHours)
     assert get_calendar("nyse") is NYSE
     with pytest.raises(KeyError):
-        get_calendar("LSE")
+        get_calendar("TSE")
 
 
 # -- the clock -------------------------------------------------------------------------------
