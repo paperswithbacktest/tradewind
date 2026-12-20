@@ -397,6 +397,11 @@ class FingerprintRecorder:
         self._rng_end = None
         self._built: RunFingerprint | None = None
 
+    def _feeds(self) -> list:
+        """The run's feeds, those added during it included (after the initial ones)."""
+        now = [sec.feed for sec in self._engine.broker.securities]
+        return now if now[:len(self._datas)] == self._datas else self._datas
+
     def set_strategies(self, strategies) -> None:
         """The strategies as built (their parameters resolved)."""
         self._strategies = [self._strategy_entry(s, args, kwargs)
@@ -426,6 +431,19 @@ class FingerprintRecorder:
                  "starting_cash": float(broker.cash), "params": canonical(broker.p._getkwargs()),
                  "coo": bool(getattr(broker, "_coo", False)), "comminfo": comminfo, "models": models,
                  "hours": hours, "pending_cash": canonical(list(getattr(broker, "_cash_addition", [])))}
+        interest = getattr(broker, "_tw_cash_interest", None)
+        if interest is not None:
+            entry["cash_interest"] = {"day_count": interest.day_count,
+                                      "rates": {str(k): canonical(v) for k, v in interest.rates.items()}}
+        if getattr(broker, "_tw_carries", None):
+            entry["carries"] = {broker.securities[sid].symbol: canonical(c)
+                                for sid, c in broker._tw_carries.items()}
+        if getattr(broker, "_tw_lots", None):
+            entry["lots"] = {broker.securities[sid].symbol: lot for sid, lot in broker._tw_lots.items()}
+        assigned = {id(s.feed._tw_assignment): s.feed._tw_assignment for s in broker.securities
+                    if getattr(s.feed, "_tw_assignment", None) is not None}
+        if assigned:
+            entry["early_assignment"] = sorted((canonical(a) for a in assigned.values()), key=repr)
         # the providers, only when set (a run without them keeps its digest)
         actions = getattr(engine, "_actions_provider", None)
         if actions is not None:
@@ -456,7 +474,7 @@ class FingerprintRecorder:
         self._built = RunFingerprint(
             engine=engine_entry,
             environment=_environment_section(),
-            data=[feed_entry(d) for d in self._datas],
+            data=[feed_entry(d) for d in self._feeds()],
             provenance=canonical(dict(self._engine._provenance)),
             strategies=self._strategies,
             broker=self._broker,

@@ -114,6 +114,15 @@ class Strategy(ParamsBase):
         self.positions = _Positions(broker, self.datas) if broker is not None else {}
         self.datetime = _ClockLine(np.empty(0), "datetime", owner=self)
 
+    def _tw_add_data(self, data):
+        """A feed added during the run."""
+        i = len(self.datas)
+        self.datas.append(data)
+        setattr(self, f"data{i}", data)
+        setattr(self, f"data_{i}", data)
+        if data._name:
+            self.dnames[data._name] = data
+
     def _tw_start_clock(self, times):
         """The run's slice times, before the first slice (``Engine.run``)."""
         self.datetime = _ClockLine(np.asarray(times, dtype=np.float64), "datetime", owner=self)
@@ -237,7 +246,8 @@ class Strategy(ParamsBase):
         if not size:
             return None
         order = self.broker.buy(self, data, size=abs(size), price=price, plimit=plimit, exectype=exectype,
-                                valid=valid, tradeid=tradeid, oco=oco, **kwargs)
+                                valid=valid, tradeid=tradeid, oco=oco, trailamount=trailamount,
+                                trailpercent=trailpercent, **kwargs)
         self._tw_orders.append(order)
         return order
 
@@ -249,9 +259,14 @@ class Strategy(ParamsBase):
         if not size:
             return None
         order = self.broker.sell(self, data, size=abs(size), price=price, plimit=plimit, exectype=exectype,
-                                 valid=valid, tradeid=tradeid, oco=oco, **kwargs)
+                                 valid=valid, tradeid=tradeid, oco=oco, trailamount=trailamount,
+                                 trailpercent=trailpercent, **kwargs)
         self._tw_orders.append(order)
         return order
+
+    def exercise(self, data=None, size=None):
+        """Exercise a long American option at this bar's close (``broker.exercise``)."""
+        return self.broker.exercise(self.data if data is None else self._tw_resolve(data), size)
 
     def buy_bracket(self, data=None, size=None, price=None, plimit=None, exectype=Order.Limit, valid=None,
                     tradeid=0, trailamount=None, trailpercent=None, oargs=None, stopprice=None,

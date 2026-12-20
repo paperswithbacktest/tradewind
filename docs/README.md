@@ -39,7 +39,7 @@ backtrader's own results, bar by bar:
 | Live trading on Kraken, crypto spot (USD or EUR pairs), one strategy or a daily meta-portfolio: `KrakenAdapter`, `--broker kraken` | preview, validation mode by default ([live trading on Kraken](live-kraken.md), [the daily run on Kraken](live-kraken-daily.md)) |
 | Other brokers: the shared REST toolkit (`tradewind.live.rest`) and the Alpaca paper adapter (`AlpacaAdapter`, `--broker alpaca`), with the plan for the next ones | experimental, paper only, never run against the real broker ([brokers](brokers.md)) |
 | Plots (equity against a benchmark, drawdown, monthly returns, exposure and turnover) and a bridge to pyfolio and alphalens tear sheets | done, opt-in: `tradewind[plot]`, `tradewind[tearsheets]` ([Plots and tear sheets](plots.md)) |
-| backtrader's resampling and replay, its own `cerebro.plot()`, `optstrategy` | not available yet |
+| backtrader's resampling and replay, its own `cerebro.plot()` | not available yet |
 
 Speed: the engine itself costs 0.2 to 1 µs per security and bar on a 2 000-security
 universe (`tools/bench_engine.py`); on the corpus the median strategy runs about 2.3 times

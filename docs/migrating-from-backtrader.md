@@ -62,7 +62,7 @@ The behaviours that match are listed one by one in
 | feature | status |
 |---|---|
 | `resampledata`, `replaydata` | raises `NotImplementedError`; `engine.consolidate(data, "5min", ...)` builds a consolidated feed ([Intraday data](intraday.md)) |
-| `optstrategy` | raises; run the parameter grid in a loop or a process pool |
+| `optstrategy` | runs the grid sequentially, no `maxcpus`; returns the strategies, not `OptReturn` objects ([Strategies](strategies.md)) |
 | `plot` | raises; plot the values you record |
 | observers (`stdstats`) | accepted and ignored; record the value in `next()` or use `TimeReturn` |
 | sizers (`addsizer`) | accepted and ignored: give `size=` or use `order_target_*` |

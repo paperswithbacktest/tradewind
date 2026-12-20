@@ -161,6 +161,6 @@ def test_custom_analyzer_and_numpy_feed():
 
 def test_unsupported_features_fail_loudly():
     cerebro = tw.Cerebro()
-    for call in (cerebro.resampledata, cerebro.replaydata, cerebro.optstrategy, cerebro.plot):
+    for call in (cerebro.resampledata, cerebro.replaydata, cerebro.plot):
         with pytest.raises(NotImplementedError):
             call()

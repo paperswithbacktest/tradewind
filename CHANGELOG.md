@@ -3,6 +3,30 @@
 Tradewind follows strict semantic versioning from 1.0; before 1.0 a minor version may break the
 compatible API, and every such break is listed here and in `docs/migrating-from-backtrader.md`.
 
+## 0.3.0 (2026-12-20)
+
+Gaps with QuantConnect Lean that the PWB catalogue needs. Everything is opt-in: a run that
+asks for none of it is unchanged.
+
+**Honest label: the new features are validated by the test suite (trailing stops also against
+behaviour observed on the oracle). No catalogue strategy has been ported to them yet. Existing
+runs are unchanged: six catalogue cards, end to end.**
+
+### Added
+
+- `broker.set_cash_interest(rate)`: interest on idle cash from a rate series (or a constant),
+  per currency.
+- `broker.set_leverage` (margin and lot sizes), `set_financing` (carry / rollover) and
+  `set_funding` (perpetual funding), for forex and crypto perpetuals.
+- `adddata` (and `add_options`) during a run: universe members and option contracts loaded
+  when needed.
+- American options: `self.exercise(data)`, an opt-in `EarlyAssignment` rule for short
+  contracts, and `options.american_price` (binomial tree).
+- `LSE`, `XETRA` and `EURONEXT` calendars.
+- `optstrategy`: a parameter grid, run sequentially.
+- `StopTrail` and `StopTrailLimit` orders fill, with `trailamount` / `trailpercent`, as observed
+  on the oracle (spec/02, "Trailing stops"); they used to raise at the fill.
+
 ## 0.2.2 (2026-12-19)
 
 OANDA joins; Kraken is checked without an account.

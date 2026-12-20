@@ -4,6 +4,24 @@ A feed is one instrument's bars. Tradewind ships `PandasData`, which reads a pan
 DataFrame; the engine has no dependency on any data vendor, so anything you can load into a
 DataFrame (a CSV, a parquet file, a database query, an API) can be backtested.
 
+## Feeds added during the run
+
+`adddata` may be called from `next` (or a notification, a timer): a member of a point-in-time
+universe or an option contract is then loaded when the strategy needs it, not before `run`.
+
+```python
+def next(self):
+    for symbol in joining_today:
+        data = self.cerebro.adddata(tw.feeds.PandasData(dataname=load(symbol)), name=symbol)
+        self.buy(data, size=10)          # filled at the next open, like any order
+```
+
+The new feed shows its history up to the current bar (`data.close.get(size=60)`), then moves
+with the run. Its limits: the clock is made by the feeds added before `run`, so a date none
+of them has is left out (add the index or an ETF first); no indicator is computed on it; the
+default clock only, without `set_universe`. `add_options` works the same way, expiries
+included.
+
 ## `PandasData`
 
 ```python

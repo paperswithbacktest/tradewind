@@ -1,63 +1,135 @@
 # Tradewind vs Lean
 
-**As of 15 November 2026**: Tradewind `main` after pull request #22 (version 0.0.2 on PyPI),
-against QuantConnect Lean as described in its public documentation. Lean is Tradewind's
-design reference for what a backtester must model (securities, reality models, the order of
-events in a bar); both are Apache 2.0. This page says where Tradewind stands against it:
-**at level**, **ahead** or **behind**. It is kept by hand and dated; when a row changes,
-the date changes with it.
+**As of 20 December 2026**: Tradewind 0.2.2 (`main` at `945971a`, the release plus the
+read-only MCP server), against QuantConnect Lean (`QuantConnect/Lean` `master` at
+`aac96bde54`, 18 December 2026, and its public documentation). Lean is Tradewind's design
+reference for what a backtester must model; both are Apache 2.0. This page is kept by hand and
+dated.
 
-The comparison is of capabilities, not of results: no strategy has been run on both engines
-side by side, and no speed comparison with Lean has been measured.
+**Updated the same day** for the unreleased changes (see the `CHANGELOG`): the rows on interest
+on cash, order types, options, crypto derivatives, calendars and optimisation, and the gap list.
+The other rows describe 0.2.2.
+
+It compares **capabilities, not results**: no strategy has been run on both engines side by
+side, and no speed comparison with Lean has been measured.
+
+How to read the tables:
+
+- **have**: Tradewind does it, though Lean may offer more variants (said in the row);
+- **partial**: a usable part is there, a part Lean has is not;
+- **missing**: not in Tradewind;
+- **real account**: "no" means the code is tested only on fixtures, fakes or simulated
+  servers. `n/a` is backtest-only code, where no account is involved.
+
+Tradewind paths are under `src/tradewind/`, Lean paths are in the Lean repository.
 
 ## Summary
 
-| | count | where |
-|---|---|---|
-| ahead | 5 | installation, backtrader compatibility, run fingerprint, live replay, two APIs on one engine |
-| at level | 9 | event loop, reality-model interfaces, corporate actions, normalisation modes, multi-currency cash, consolidators, statistics, typed strategies, licence |
-| behind | 13 | asset classes, resolutions, data, universe selection, calendars, options, indicators, live brokerages, optimisation, framework, charts and reports, research environment, maturity |
+| standing | areas |
+|---|---|
+| have | event loop, reality-model interfaces, margin account, cash interest, corporate actions, multi-currency cash, futures, future options, equity and ETF trading, crypto spot, minute bars, custom data lines, timers, typed strategies, licence |
+| partial | price normalisation, consolidators, order types, fee / fill / slippage presets, options, index options, forex, crypto derivatives, parameter optimisation, universe selection, calendars, indicators, statistics, charts and reports, data, warm-up and history, live data, live brokers, alerts, maturity |
+| missing | tick / second / quote data, CFD model, algorithm framework, research environment, cloud and deployment, object store and signal export |
 
-## Row by row
+## Backtest engine
 
-| area | Tradewind | Lean | standing |
+| area | standing | Tradewind (evidence) | Lean | real account |
+|---|---|---|---|---|
+| Event loop | have | one synchronous loop, sixteen phases per slice, same path for backtest and live (`engine.py`, `clock.py`) | ordered time loop, same engine for backtest and live (`Engine/AlgorithmManager.cs`) | n/a |
+| Reality models | have | fee, fill, slippage, buying power, settlement, shortable, margin interest, set per security (`models.py`, `realistic.py`) | the same families (`Common/Orders/`, `Common/Securities/`) | n/a |
+| Model presets | partial | backtrader defaults; opt-in spreads by symbol and year, volume-capped fills, borrow fees, T+1/T+2 (`realistic.py`); no per-broker fee presets, no quote-driven fills | about thirty broker fee models, quote-bar fills (`Common/Orders/Fees/`, `Common/Orders/Fills/`) | n/a |
+| Margin account | have | opt-in Reg T with rate-series debit interest, cash account, margin calls (`margin.py`, `realistic.py`); no pattern-day-trader rule | security margin models, margin calls, `PatternDayTradingMarginModel` | n/a |
+| Interest on cash | have | `set_cash_interest` takes a constant or a rate series, per currency (`margin.py`); financing of positions (`set_financing`) and perpetual funding (`set_funding`) (`forex.py`) | margin interest rate models per security (`Common/Securities/IMarginInterestRateModel.cs`) | n/a |
+| Order types | partial | market, close, limit, stop, stop-limit, trailing stop and trailing stop-limit, bracket, OCO, cheat-on-close and cheat-on-open (`broker.py`, `models.py`); all-or-none option spreads and calendar spreads (`option_margin.py`, `futures.py`). No limit-if-touched; no general combo order | adds trailing stop, limit-if-touched, market-on-open, market-on-close, combo orders (`Common/Orders/`) | n/a |
+| Corporate actions | have | splits, dividends, delistings, ticker changes from tables you supply, or PWB's (`corporate.py`) | the same events from map and factor files (`Common/Data/Auxiliary/`) | n/a |
+| Price normalisation | partial | `raw`, `split_adjusted`, `adjusted` per feed (`engine.py`); futures series by ratio or difference (`futures.py`) | adds total return, forward and backward Panama, scaled raw (`Common/Global.cs`) | n/a |
+| Several currencies | have | cash book per currency, conversion from a feed you add (`cashbook.py`, `broker.set_conversion`) | `CashBook` with conversion feeds added automatically | n/a |
+| Equities, ETFs, crypto spot, index data | have | any daily or minute table is a feed (`feeds.py`); fractional sizes; a `CRYPTO` calendar (`calendars.py`) | `Equity`, `Crypto`, `Index` security types | n/a |
+| Futures | have | contracts, margin, daily variation, expiry, explicit rolls, continuous series, calendar spreads (`futures.py`) | futures with chains and automatic mapping | n/a |
+| Options | partial | daily chains, filters, BSM price / Greeks / implied volatility, binomial American price, exercise by the holder and a rule-based early assignment, exercise and assignment at expiry, short-option margin, spreads (`options.py`, `option_margin.py`). One feed per contract, which may be added during the run; Greeks are European | American models through QuantLib, assignment model, minute data, chains subscribed during the run (`Common/Securities/Option/`) | n/a |
+| Index and future options | have (index: partial) | cash settlement, AM settlement, options on a `FutureData` (`options.py`, `option_margin.py`); index options use the same European model and daily bars | `IndexOption`, `FutureOption` security types | n/a |
+| Forex | partial | a pair is priced like any security and currencies convert through the cash book (`cashbook.py`, `broker.py`); no pip or lot conventions, no FX margin schedule, no overnight financing on a position | `Forex` type with lot sizes, leverage and brokerage models (`Common/Securities/Forex/`) | n/a |
+| CFD | missing | only the OANDA live adapter knows CFDs (`live/oanda.py`) | `Cfd` security type | n/a |
+| Crypto derivatives | partial | perpetual funding from a rate series and leverage with lot sizes (`forex.py`); no inverse contract | `CryptoFuture` with margin and funding models (`Common/Securities/CryptoFuture/`) | n/a |
+| Resolutions | partial (minute, hour, daily); missing (tick, second, quote) | OHLCV bars only; bounded loader for monthly Parquet minute files (`intraday.py`) | tick, second, minute, hour, daily, trade and quote bars (`Common/Data/Market/`) | n/a |
+| Consolidators | partial | by period, count and session (`consolidators.py`) | adds tick, quote, Renko, range, volume and open-interest consolidators (`Common/Data/Consolidators/`) | n/a |
+| Universe selection | partial | point-in-time membership and listing intervals, change notification, optional liquidation (`universe.py`). Every symbol the universe ever holds must be a feed before `run()` | selection during the run on fundamentals, ETF constituents, custom data, option and future chains; subscriptions follow (`Algorithm.Framework/Selection/`) | n/a |
+| Exchange calendars | partial | NYSE, Nasdaq, CME, crypto, LSE, Xetra, Euronext; opt-in exchange clock (`calendars.py`, `clock.py`). No Asian venue. Default clock is the union of the feeds' dates | market-hours database, several hundred entries over US, European and Asian venues (`Data/market-hours/`) | n/a |
+| Timers and scheduling | have | weekly, monthly, session and time-of-day timers (`timer.py`) | `Schedule.On` with date and time rules (`Common/Scheduling/`) | n/a |
+| Indicators | partial | 17 classes (SMA, EMA, RSI, MACD, ATR, ROC, highest / lowest, standard deviation, crosses...), custom indicators, line arithmetic (`indicators/__init__.py`, `indicator.py`) | more than a hundred, plus about 60 candlestick patterns (`Indicators/`) | n/a |
+| Warm-up and history | partial | warm-up is the indicators' minimum period; past bars are read from the feed (`lines.py`, `typed.py`); no history request for a symbol that is not a feed | `SetWarmUp`, `History` on any symbol | n/a |
+| Data | partial | bring a DataFrame; extra feed lines (`feeds.py`); PWB tables for actions and universes (`corporate.py`) | integrated data library, downloaders, alternative data, `PythonData` | n/a |
+| Parameter optimisation | partial | `optstrategy`: a grid, run sequentially (`engine.py`) | grid and Euler search, local or cloud (`Optimizer/Strategies/`) | n/a |
+| Algorithm framework | missing (not planned) | the strategy does universe, signal, sizing, execution and risk | Alpha, portfolio construction (mean-variance, Black-Litterman, risk parity...), execution and risk modules (`Algorithm.Framework/`) | n/a |
+| Run statistics | partial | Sharpe, Sortino, PSR, alpha, beta, drawdown, exposure, turnover, capacity (`performance.py`, `metrics.py`); trade statistics through `TradeAnalyzer` (`analyzers.py`). No information ratio, Treynor or tracking error | the same and more | n/a |
+| Charts and reports | partial | equity, drawdown, monthly returns, exposure plots; pyfolio and alphalens tear sheets (`plots.py`, `tearsheets.py`); no HTML report of its own, no custom charting from the strategy | runtime charts and an HTML report (`Report/`) | n/a |
+| Research environment | missing | any notebook, with no engine API for history | `QuantBook` (`Research/`) | n/a |
+| Typed strategies | have | `TypedStrategy`, typed events, `py.typed`, mypy in CI (`typed.py`) | typed C#, Python stubs | n/a |
+| Object store and signal export | missing | files are the user's business | `ObjectStore`, signal exports (`Common/Storage/`, `Common/Algorithm/Framework/Portfolio/SignalExports/`) | n/a |
+| Licence | have | Apache 2.0, similarity gate in CI (`LICENSE`, `tools/similarity_gate.sh`) | Apache 2.0 | n/a |
+
+## Live trading and operations
+
+Only **Interactive Brokers, paper account, daily run** has been proven against a broker. No
+adapter has traded real money in Tradewind's own testing, and no other adapter has had a live,
+paper or sandbox session (`CHANGELOG.md`, `docs/brokers.md`).
+
+| area | standing | Tradewind (evidence) | Lean | real account |
+|---|---|---|---|---|
+| Interactive Brokers | partial | stocks, forex and futures contracts (`live/ibkr.py`); daily meta-portfolio run (`live/daily/`) | production brokerage | paper, daily run only; bar-by-bar intraday and futures orders not shown here as proven |
+| Kraken spot | partial | `live/kraken.py`, checked against Kraken's OpenAPI file and a simulated server | production brokerage | no |
+| Alpaca, OANDA | partial | `live/alpaca.py`, `live/oanda.py`; Alpaca is in the daily run, paper only | production brokerages | no |
+| Tradier, Binance, Coinbase, Bybit, Bitfinex, Tastytrade, TradeStation, Webull, Public | partial | one adapter each on `live/rest.py`, fixtures only; spot or cash equities; not in the daily run | production brokerages | no |
+| dYdX v4, generic FIX | partial | `live/dydx.py` (you supply the signing), `live/fix.py` (you supply the transport) | dYdX and FIX-based brokerages | no |
+| Charles Schwab and others | missing | not written (`docs/brokers.md`) | Schwab, Zerodha, Samco, Eze, Trading Technologies and others (`Common/Brokerages/`) | n/a |
+| Live data | partial | daily bar sources for IB and Kraken only (`live/ibkr.py`, `live/kraken.py`); any other adapter needs a `BarSource` of yours (`live/adapter.py`) | streaming data providers at all resolutions | IB: paper; Kraken: no |
+| Guards and alerts | partial | order limits, kill switch, pacing (`live/guards.py`); a command run on alerts (`live/daily/session.py`); no built-in e-mail, SMS or webhook | risk models and notifications | IB paper only |
+| Cloud and deployment | missing | cron, launchd and systemd examples (`docs/examples/schedule/`) | cloud platform and LEAN CLI | n/a |
+| Maturity | partial | first release with an engine in November 2026 | in production for about ten years | no |
+
+## Where Tradewind has something Lean does not, as far as we know
+
+| what | evidence |
+|---|---|
+| `pip install tradewind`, numpy and pandas only | `pyproject.toml` |
+| backtrader strategies run unchanged; on 0.0.3, 4 680 of 4 954 catalogue strategies had been compared when the release was cut: 411 bit-identical, 4 135 within tolerance, 22 divergences and 3 errors, the rest failing on one or both engines | `CHANGELOG.md` (0.0.3) |
+| a fingerprint of engine, environment, data and strategy per run | `fingerprint.py` |
+| a live session replayed from a write-ahead journal, refusing to start on a mismatch | `live/journal.py`, `live/engine.py` |
+| a daily run that nets several strategies into one account and explains the gap to the backtest | `live/daily/` |
+| two strategy APIs on one loop | `strategy.py`, `typed.py` |
+
+## Gaps ranked by what the PWB catalogue needs
+
+Counted by pattern matching on the 5 098 published `strategy.py` of the Papers With Backtest
+catalogue (repository `papers`, commit `a8808739d3`). A count says that a file mentions or
+loads something, not that the missing feature changes its result: read the small numbers as
+reliable orders of magnitude and the large ones as upper bounds of the need.
+
+Sizes: **S** one local addition; **M** a new module or a new model with its spec; **L** a
+change to the engine's core.
+
+| rank | gap | catalogue use | size |
 |---|---|---|---|
-| Installation and footprint | `pip install tradewind`; numpy and pandas only; plain Python, local | .NET engine with Python through pythonnet; the LEAN CLI and Docker for local runs, or QuantConnect's cloud | **ahead** |
-| backtrader compatibility | strategies written for backtrader run unchanged (an import line); identical NAVs on about 1 000 strategies of a 4 200-strategy corpus and on every synthetic oracle probe | none: a backtrader strategy is rewritten | **ahead** |
-| Reproducibility | `engine.fingerprint`: hash of engine source, environment, data content and provenance, strategy source and parameters, broker, clock, seed; `diff` between runs ([Reproducibility](reproducibility.md)) | deterministic engine; no built-in fingerprint of data and code that we know of | **ahead** |
-| Live session replay | append-only write-ahead journal; a restarted session replays it and must match, else it refuses to start ([Live trading](live-trading.md)) | live results and logs stored; no deterministic replay of a session that we know of | **ahead** |
-| Two APIs on one engine | the backtrader-style API and a typed API (`TypedStrategy`, dataclass parameters, typed events, `py.typed`, checked by mypy in CI) share one loop | one API (C# and its Python mirror) | **ahead** (for Python users) |
-| Event loop | one synchronous loop, sixteen fixed phases per slice, the same path for backtest and live | a fixed order of events per time slice, the same engine for backtest and live | at level |
-| Reality models | fees, fills, slippage, buying power, settlement, shortable provider, margin interest, corporate actions: interfaces per security, defaults reproducing backtrader, a realistic set opt-in (measured spreads per symbol and year, volume-capped partial fills, Reg T margin and margin calls, borrow fees, T+1/T+2) | the same families of models, with many brokerage-specific presets; fills from quote bars when bid/ask data is present | at level (fewer presets, no quote-driven fills) |
-| Corporate actions | splits, dividends, delistings, ticker changes from symbol tables, applied before fills | the same events, from Lean's map and factor files shipped with its data | at level (you supply the tables) |
-| Price normalisation | `raw`, `split_adjusted`, `adjusted` per feed | `Raw`, `SplitAdjusted`, `Adjusted`, `TotalReturn` and others | at level |
-| Several currencies | a cash book per currency, conversion from FX feeds, value in the account currency | `CashBook` with automatic conversion feeds | at level (conversion feeds are added by hand) |
-| Consolidators | time and count consolidation of minute bars to N minutes, hours, sessions | time, count, tick and renko consolidators | at level for bars; no tick or renko |
-| Run statistics | `Performance`: Sharpe, Sortino, PSR, alpha, beta, drawdown, exposure, turnover, capacity | the same set and more (information ratio, Treynor, tracking error, win and loss rates, and others) | at level for the common set |
-| Typed strategies | `TypedStrategy` with typed bars, orders and events | typed C# API; Python stubs | at level |
-| Licence | Apache 2.0, clean-room with a similarity gate in CI | Apache 2.0 | at level |
-| Asset classes | stocks, ETFs, listed options on daily tables; foreign-quoted securities | equities, options, futures, future options, index options, forex, CFDs, crypto, crypto futures | **behind**: no futures, no FX-pair or CFD trading model yet |
-| Resolutions | daily and minute bars, consolidated | tick, second, minute, hour, daily, with quote and trade bars | **behind** |
-| Data | bring your own DataFrame; Papers With Backtest datasets through its SDK | a data library, downloaders and alternative data integrated with the engine | **behind** |
-| Universe selection | point-in-time membership tables; every feed is added before the run | dynamic selection on fundamentals, ETF constituents or custom data during the run | **behind** |
-| Exchange calendars | NYSE, Nasdaq, CME equity index futures, crypto ([Calendars and clock](calendars-and-clock.md)) | a market-hours database for every market Lean supports | **behind** |
-| Options | European Black-Scholes-Merton, implied volatility, exercise and assignment at expiry, daily tables | several pricing models (American included), minute option data, early-assignment simulation | **behind** |
-| Indicators | about ten built in (those the corpus uses) plus custom indicators and line arithmetic | more than a hundred | **behind** |
-| Live brokerages | Interactive Brokers, paper, preview | many brokerages and exchanges in production | **behind** |
-| Parameter optimisation | not available (`optstrategy` raises) | grid and other optimisers in the LEAN CLI and the cloud | **behind** |
-| Algorithm framework | none: universe, alpha, portfolio, execution and risk are written in the strategy | Alpha / Portfolio construction / Execution / Risk modules | **behind** (not planned for now) |
-| Charts and reports | none; analyzers return dictionaries | charts, backtest reports | **behind** |
-| Research environment | any notebook, plain Python | QuantBook research notebooks with the engine's data | **behind** |
-| Maturity | first releases in November 2026 | a decade of production use | **behind** |
+| 1 | Options: chains read and traded without one feed per contract (a chain-level option book) | 124 load a real option chain (`load_option_chain`); 57 of them keep their own option book and move the money with `add_cash`; none uses `add_options`. Contracts can now be added during the run | M |
+| 2 | CFD, tick / second / quote data, algorithm framework, research environment, cloud | 3 files mention CFDs; no strategy needs the others | S to L |
 
-## Reading the table
+Closed by the unreleased changes: interest on idle cash (about 92 strategies credit it by hand),
+forex financing, lots and margin (266 load `Forex-Daily-Price`), feeds added during a run (838
+use a point-in-time universe), American exercise, trailing stops (12 write one by hand),
+European calendars, `optstrategy`, perpetual funding. RSI, MACD and ATR, listed before as to
+add, were already in `indicators`. No catalogue strategy has been moved to these yet.
 
-- Tradewind is ahead where it is small: one `pip install`, the backtrader API kept, and every
-  run tied to its inputs by a hash.
-- It is at level on what a backtest must model to be honest about costs and events: the
-  reality models, corporate actions and statistics follow Lean's concepts, but Tradewind
-  leaves the data to the user.
-- It is behind on breadth: asset classes, resolutions, markets, brokerages, data and tooling.
-  Futures and more of the live path are on the roadmap; the algorithm framework is not.
+Not gaps for the catalogue: **futures** (53 load PWB futures, and the engine has the model) and
+**minute bars** (42 use a 1-minute dataset).
+
+Live brokers, live data and alerts are not ranked: a catalogue backtest does not use them.
+
+## What was not verified
+
+- No Lean run: Lean's side comes from its repository's file list, a few source files and its
+  documentation, not from executing it. A row that names a directory rests on the files being
+  there.
+- The 0.2.2 rows come from reading the source; the updated rows are covered by the test suite.
+- "As far as we know" rows: the absence of a feature in Lean was not searched exhaustively.
 
 For a concept-by-concept translation of code, see [Coming from Lean](coming-from-lean.md).

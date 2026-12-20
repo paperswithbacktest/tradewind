@@ -620,7 +620,60 @@ class MarginInterest:
         return charged
 
 
+class CashInterest:
+    """Interest earned on positive cash balances, at a rate that may change over time.
+
+    At each slice, for every balance with a rate: ``balance * rate * days / day_count``, the
+    rate being the one of the previous slice's day and ``days`` the calendar days between the
+    two dates. A negative balance earns and pays nothing here (``set_margin`` and
+    ``FlatMarginInterest`` charge debits). ``rates``: ``{currency or None: rate}``, ``None``
+    standing for the account currency; a rate is a number, a callable of the time in ns (a
+    ``RateSeries``), or anything ``RateSeries`` reads (a pandas Series indexed by date).
+    ``earned``: the interest credited so far, by currency.
+    """
+
+    def __init__(self, day_count: int = 365):
+        self.day_count = day_count
+        self.rates: dict = {}
+        self.earned: dict[str, float] = {}
+        self._tw_prev = None
+
+    def set_rate(self, rate, currency: str | None = None) -> None:
+        if rate is None:
+            self.rates.pop(currency, None)
+            return
+        self.rates[currency] = as_rate_input(rate)
+
+    def accrue(self, cashbook, time) -> None:
+        prev, self._tw_prev = self._tw_prev, int(time)
+        if prev is None:
+            return
+        days = int(time) // _NS_PER_DAY - prev // _NS_PER_DAY
+        if days <= 0:
+            return
+        for currency, rate in self.rates.items():
+            currency = currency or cashbook.account_currency
+            if currency not in [c.currency for c in cashbook]:
+                continue
+            balance = cashbook[currency].amount
+            if not balance > 0:
+                continue
+            interest = balance * rate(prev) * days / self.day_count
+            cashbook.add(currency, interest)
+            self.earned[currency] = self.earned.get(currency, 0.0) + interest
+
+
+def as_rate_input(rate) -> Callable[[int], float]:
+    """A number, a ``callable(ns)``, or the points of a ``RateSeries``, as a callable."""
+    if callable(rate):
+        return rate
+    if isinstance(rate, (int, float)):
+        value = float(rate)
+        return lambda ns: value
+    return RateSeries(rate)
+
+
 __all__ = [
-    "IBKR_PRO", "REG_T_LIMIT", "CashAccountBuyingPower", "MarginInterest", "MarginLedger", "MarginSchedule",
+    "IBKR_PRO", "REG_T_LIMIT", "CashAccountBuyingPower", "CashInterest", "MarginInterest", "MarginLedger", "MarginSchedule",
     "RateSeries", "RegTMargin", "RegTMarginCall",
 ]

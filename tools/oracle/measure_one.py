@@ -96,13 +96,19 @@ def main():
     matplotlib.use("Agg")
     import warnings
 
-    import pwb_toolbox
+    try:  # the distribution is paperswithbacktest; before the rename it was pwb-toolbox
+        import pwb as pwb_toolbox
+    except ImportError:
+        import pwb_toolbox
 
     try:
-        from pwb_toolbox.datasets import UnboundedMinuteLoadWarning
+        import importlib
+
+        datasets = importlib.import_module(pwb_toolbox.__name__ + ".datasets")
+        UnboundedMinuteLoadWarning = datasets.UnboundedMinuteLoadWarning
 
         warnings.simplefilter("error", UnboundedMinuteLoadWarning)
-    except ImportError:
+    except (ImportError, AttributeError):
         pass
     import backtester as harness  # the papers harness
 
@@ -110,7 +116,8 @@ def main():
     with contextlib.suppress(Exception):
         import importlib.metadata as md
 
-        out["toolbox_version"] = md.version("pwb-toolbox")
+        out["toolbox_version"] = md.version(
+            "paperswithbacktest" if pwb_toolbox.__name__ == "pwb" else "pwb-toolbox")
     if engine_mod is not None:
         out["tradewind_version"] = engine_mod.__version__
         out["tradewind_file"] = engine_mod.__file__

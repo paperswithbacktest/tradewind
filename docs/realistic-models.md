@@ -152,6 +152,56 @@ checked against the cash really left, and the sales still queued at the same ope
 at the check and at the fill. A run the oracle never refuses is the oracle's run bit for bit.
 `set_margin("oracle")` puts the default account back, carry included.
 
+## Interest on idle cash
+
+`set_cash_interest` credits the positive cash balance at a rate that changes over time, so a
+strategy no longer needs `add_cash` for its cash yield:
+
+```python
+import tradewind as tw
+from tradewind.margin import RateSeries
+
+bills = RateSeries(tbill_series, percent=True)      # pandas Series indexed by date
+interest = engine.broker.set_cash_interest(bills)   # or a number: 0.04
+engine.run()
+interest.earned["USD"]
+```
+
+At each new date the balance earns the previous date's rate, ACT/365 (`day_count=` to
+change), for the calendar days elapsed: a weekend pays three days. The interest is in the
+cash at once. A negative balance is left to `set_margin` or `FlatMarginInterest`, and short
+proceeds count in the cash. `currency="EUR"` gives another balance of the cash book its own
+rate. Off by default.
+
+## Forex and crypto perpetuals
+
+Three opt-in setters, each on one feed, after `adddata`:
+
+```python
+broker = engine.broker
+broker.set_leverage(eurusd, 30, lot=1000)            # margin, micro lots
+broker.set_financing(eurusd, carry)                  # annual rate series: EUR minus USD
+broker.set_leverage(perp, 10)
+broker.set_funding(perp, funding_rates)              # {timestamp: rate of that payment}
+```
+
+- **Margin**: a position may be worth `leverage` times the equity; under the maintenance
+  margin (half the initial one by default) it is cut at the next open. Cash-paid positions in
+  the same account count for their full value. The notional still goes through the cash,
+  which turns negative: that debit costs nothing unless `set_margin` or an interest model is
+  set, the cost of holding the pair being its financing.
+- **Lots**: order sizes are rounded toward zero to the lot; less than one lot is `Rejected`.
+- **Financing** (carry, rollover): at each new date, `notional x rate x days / 365` on the
+  position held, at the previous close and the previous date's rate. A positive `long` rate
+  is received by a long and paid by a short; `short=` sets the other side apart (a markup is
+  `long=diff - 0.01, short=-diff - 0.01`). Short sale proceeds sit in the cash: leave
+  `set_cash_interest` off the pair's currency, or the carry is counted twice.
+- **Funding**: at each payment time between two bars, a long pays `notional x rate` and a
+  short receives it. Only linear (quote-currency) perpetuals; no inverse contract.
+
+A pair quoted in another currency than the account also needs `set_properties` and
+`set_conversion` (below).
+
 ## Borrowing shares
 
 ```python

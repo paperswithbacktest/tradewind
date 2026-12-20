@@ -139,6 +139,23 @@ class UnionClock:
         self.universe_provider = universe
         self._now = np.int64(0)
 
+    def add_feed(self, dtnum: np.ndarray, has_now: bool) -> None:
+        """One more column: the feed's bars still to come (``dtnum``, dates of ``times``)
+        and whether it has one at the current slice."""
+        n_t, n_s = self.has_bar.shape
+        room = self._room
+        if room is None or n_s >= room.shape[1]:
+            room = self._room = np.zeros((n_t, max(2 * n_s, 16)), dtype=bool, order="F")
+            room[:, :n_s] = self.has_bar
+        column = room[:, n_s]
+        column[np.searchsorted(self.times, dtnum)] = True
+        if has_now:
+            column[np.searchsorted(self.times_ns, self._now)] = True
+        self.has_bar = room[:, :n_s + 1]
+        self.all_have_bar = self.all_have_bar & column
+
+    _room = None
+
     def __len__(self) -> int:
         return len(self.times)
 
@@ -146,9 +163,11 @@ class UnionClock:
         return self._now
 
     def __iter__(self) -> Iterator[TimeSlice]:
-        times, times_ns, has_bar, all_have = self.times, self.times_ns, self.has_bar, self.all_have_bar
-        actions_provider, universe_provider = self.actions_provider, self.universe_provider
+        times, times_ns = self.times, self.times_ns
+        universe_provider = self.universe_provider
         for t in range(len(times)):
+            # read at each slice: a feed added during the run changes them
+            has_bar, all_have, actions_provider = self.has_bar, self.all_have_bar, self.actions_provider
             now = times_ns[t]
             self._now = now
             actions = tuple(actions_provider.events(now)) if actions_provider is not None else ()

@@ -9,6 +9,8 @@
 | `tw.Order.Limit` | the limit price on the first bar that trades through it; the open if the bar opens beyond it |
 | `tw.Order.Stop` | the stop price on the first bar that touches it; the open if the bar gaps through it |
 | `tw.Order.StopLimit` | a limit order activated once the stop price is touched |
+| `tw.Order.StopTrail` | a stop that follows the close at `trailamount` or `trailpercent`, never back |
+| `tw.Order.StopTrailLimit` | the same, then a limit order `price - plimit` away from the stop |
 
 ```python
 self.buy(data, size=100)                                            # market
@@ -18,8 +20,11 @@ self.buy(data, size=100, exectype=tw.Order.Stop, price=98.0)        # stop
 
 An order fills in full or not at all under the default models: no partial fills, no cap
 on the share of the bar's volume (the realistic profile caps it, see
-[Realistic models and currencies](realistic-models.md)). `StopTrail`, `StopTrailLimit`, brackets, OCO groups and order expiry (`valid`) are
-not available yet.
+[Realistic models and currencies](realistic-models.md)). 
+
+```python
+self.sell(data, size=100, exectype=tw.Order.StopTrail, trailpercent=0.10)
+```
 
 ## Order states
 
