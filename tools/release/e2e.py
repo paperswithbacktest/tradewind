@@ -241,8 +241,8 @@ def main():
     # 3-4. venvs
     tw_py = make_venv(os.path.join(work, "venv-tradewind"), args.python, args.requirements, [tw_req],
                       [tb["wheel"]])
-    probe = subprocess.run([tw_py, "-c", ("import importlib.metadata as m, tradewind, pwb_toolbox; "
-                            "print(tradewind.__version__, tradewind.__file__, m.version('pwb-toolbox'))")],
+    probe = subprocess.run([tw_py, "-c", ("import importlib.metadata as m, tradewind, pwb; "
+                            "print(tradewind.__version__, tradewind.__file__, m.version('paperswithbacktest'))")],
                            capture_output=True, text=True, check=True).stdout.split()
     no_bt = subprocess.run([tw_py, "-c", "import backtrader"], capture_output=True, check=False).returncode != 0
     pip_check = subprocess.run([tw_py, "-m", "pip", "check"], capture_output=True, text=True, check=False).stdout
