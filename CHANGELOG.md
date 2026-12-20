@@ -16,6 +16,8 @@ asks for none of it is unchanged.
   `set_funding` (perpetual funding), for forex and crypto perpetuals.
 - `adddata` (and `add_options`) during a run: universe members and option contracts loaded
   when needed.
+- American options: `self.exercise(data)`, an opt-in `EarlyAssignment` rule for short
+  contracts, and `options.american_price` (binomial tree).
 - `StopTrail` and `StopTrailLimit` orders fill, with `trailamount` / `trailpercent`, as observed
   on the oracle (spec/02, "Trailing stops"); they used to raise at the fill.
 

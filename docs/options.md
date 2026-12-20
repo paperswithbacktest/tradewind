@@ -5,6 +5,27 @@ contract multiplier of 100 on its security, and the engine handling what happens
 `tradewind.options` also prices them (Black-Scholes-Merton, Greeks, implied volatility) and
 filters chains. The design is in [`spec/06`](https://github.com/paperswithbacktest/tradewind/blob/main/spec/06-intraday-and-options.md).
 
+## Early exercise and assignment
+
+`self.exercise(data)` (all contracts, or `size=`) exercises a long American option at the
+current bar's close; at the next bar, before any fill, the strike is paid and the underlying
+or the cash received. The writer's side is a rule you choose:
+
+```python
+tw.options.add_options(engine, spy, table, assignment=tw.options.EarlyAssignment(
+    time_value=0.01, dividends={dt.date(2024, 3, 15): 1.75}))
+```
+
+A short position is assigned at the close when its contract is in the money and has at most
+`time_value` per share left over the intrinsic value, or, for a call, less than a dividend
+going ex the next day. Real assignment is random among writers: this rule assigns the whole
+position. Without `assignment=`, nothing is assigned before expiry. `broker.exercises` lists
+what happened.
+
+`tw.options.american_price(spot, strike, t, rate, div, vol, right)` prices an American
+option on a binomial tree (`steps=500`). The greeks, the implied volatility and
+`fill="model"` stay European Black-Scholes-Merton.
+
 ## The data: a daily option table
 
 One row per contract and day it traded:

@@ -452,6 +452,11 @@ class OptionExpiry:
         pos.set(0, 0.0)
         if not self.exercised:
             return
+        self._deliver(broker, security, contract, q, m, intrinsic)
+
+    def _deliver(self, broker, security, contract, q, m, intrinsic) -> None:
+        """``q`` contracts exercised (positive) or assigned (negative): cash, underlying or
+        futures."""
         ccy = security.properties.quote_currency
         if contract.settlement == CASH:
             self.cash = q * intrinsic * m
@@ -510,6 +515,98 @@ class OptionExpiry:
             return float(feed._arrays["open"][k]) if k < n else float("nan")
         k = int(np.searchsorted(dt, cutoff, side="left")) - 1
         return float(feed._arrays["close"][k]) if k >= 0 else float("nan")
+
+
+@dataclass(slots=True)
+class EarlyExercise:
+    """An American contract exercised (``quantity`` > 0) or assigned (< 0) before its
+    expiry, decided at a bar's close and applied at phase 3 of the next slice, at the
+    strike, against ``settle_price`` (the underlying's close of the decision)."""
+
+    security: SecurityId
+    time: Timestamp
+    underlying: SecurityId | None
+    quantity: float
+    settle_price: float
+    delivered: float = 0.0
+    cash: float = 0.0
+
+    def apply_to(self, broker) -> None:
+        security = broker.securities[self.security]
+        feed = security.feed
+        pos = broker.getposition(feed)
+        q = self.quantity
+        if security._delisted or q * pos.size <= 0:
+            self.quantity = 0.0
+            return
+        q = self.quantity = math.copysign(min(abs(q), abs(pos.size)), q)
+        contract: OptionContract = feed.contract
+        m = security.properties.contract_multiplier
+        intrinsic = contract.intrinsic(self.settle_price)
+        broker.portfolio.realized_pnl[security.id] += (intrinsic - pos.price) * q * m
+        left = pos.size - q
+        pos.set(left, pos.price if left else 0.0)
+        if not left:
+            for order in list(broker.pending):
+                if order.data is feed:
+                    broker.cancel(order)
+        OptionExpiry._deliver(self, broker, security, contract, q, m, intrinsic)
+
+    _deliver_future = OptionExpiry._deliver_future
+
+
+@dataclass(frozen=True)
+class EarlyAssignment:
+    """When the writer of an American option is assigned before expiry (``add_options(...,
+    assignment=)``). A rule, not a probability: at a bar's close, a short position is
+    assigned in full when the contract is in the money and its close leaves at most
+    ``time_value`` per share over the intrinsic value; a short call also when a dividend of
+    ``dividends`` (``{ex-date: amount per share}``) goes ex within ``days`` calendar days
+    and is worth more than the time value left."""
+
+    time_value: float = EXERCISE_THRESHOLD
+    dividends: Any = None
+    days: int = 1
+
+    def assigns(self, contract: OptionContract, price: float, spot: float, today: _dt.date) -> bool:
+        intrinsic = contract.intrinsic(spot)
+        if intrinsic < EXERCISE_THRESHOLD:
+            return False
+        left = price - intrinsic
+        if left <= self.time_value + 1e-12:
+            return True
+        if contract.is_call and self.dividends is not None:
+            return any(0 < (_as_date(day) - today).days <= self.days and amount > left
+                       for day, amount in self.dividends.items())
+        return False
+
+
+def american_price(spot, strike, t, rate, div, vol, right, steps: int = 500) -> np.ndarray:
+    """American price per share on a Cox-Ross-Rubinstein binomial tree of ``steps`` steps,
+    vectorised over the arguments of ``bsm_price`` (continuous dividend yield ``div``). At
+    ``t <= 0`` or ``vol <= 0``: the larger of the intrinsic value and ``bsm_price``."""
+    args = np.broadcast_arrays(*(np.asarray(a, dtype=np.float64)
+                                 for a in (spot, strike, t, rate, div, vol)))
+    shape = args[0].shape
+    spot, strike, t, rate, div, vol = (a.reshape(-1, 1) for a in args)
+    sign = np.where(np.broadcast_to(_is_call(right), shape).reshape(-1, 1), 1.0, -1.0)
+    alive = (t > 0) & (vol > 0)
+    dt = np.where(alive, t, 1.0) / steps
+    up = np.exp(np.where(alive, vol, 1.0) * np.sqrt(dt))
+    prob = np.clip((np.exp((rate - div) * dt) - 1.0 / up) / (up - 1.0 / up), 0.0, 1.0)
+    disc = np.exp(-rate * dt)
+    powers = up ** np.arange(-steps, steps + 1)           # spot * up**k, k = -steps..steps
+    value = np.maximum(sign * (spot * powers[:, ::2] - strike), 0.0)
+    for n in range(steps - 1, -1, -1):
+        value = disc * (prob * value[:, 1:] + (1.0 - prob) * value[:, :-1])
+        node = spot * powers[:, steps - n:steps + n + 1:2]
+        value = np.maximum(value, sign * (node - strike))
+    out = value[:, 0].reshape(shape)
+    if not alive.all():
+        flat = np.maximum(np.maximum(sign * (spot - strike), 0.0).reshape(shape),
+                          bsm_price(*args, right))
+        out = np.where(alive.reshape(shape), out, flat)
+    return out
 
 
 class OptionExpiries:
@@ -585,7 +682,7 @@ class OptionUniverse:
 def add_options(engine, underlying, table: pd.DataFrame, select: Callable[[OptionChain], OptionChain]
                 | None = None, settlement: str = PHYSICAL, fill: str = "none",
                 min_bars: int = 1, symbol: str | None = None, settle_at: str = CLOSE,
-                margin=None) -> OptionUniverse:
+                margin=None, assignment: EarlyAssignment | None = None) -> OptionUniverse:
     """Add one ``OptionData`` per contract of ``table`` (``option_table`` layout) to ``engine``,
     with the expiry of each contract handled by the engine. ``underlying`` is the feed the
     contracts are measured against and delivered in (already added).
@@ -606,6 +703,8 @@ def add_options(engine, underlying, table: pd.DataFrame, select: Callable[[Optio
     ``settle_at="open"`` settles at the underlying's next open (AM-settled index options).
     ``margin``: a buying-power model for the contracts, ``OptionMargin()`` for the margin
     of short positions (spec/14 § 2); ``None`` keeps the account's model (no margin).
+    ``assignment``: an ``EarlyAssignment`` of the short American contracts (none by default:
+    assigned at expiry only). Early exercise of a long is ``self.broker.exercise(data)``.
     """
     t = option_table(table)
     names = t["underlying"].unique()
@@ -637,6 +736,8 @@ def add_options(engine, underlying, table: pd.DataFrame, select: Callable[[Optio
         feed._tw_underlying = underlying
         if margin is not None:
             feed._tw_option_margin = margin
+        if assignment is not None and contract.style == AMERICAN:
+            feed._tw_assignment = assignment
         engine.adddata(feed, name=str(sym))
         expiries.add(feed, underlying)
         universe.feeds[str(sym)] = feed

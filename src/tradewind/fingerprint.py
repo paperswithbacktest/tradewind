@@ -440,6 +440,10 @@ class FingerprintRecorder:
                                 for sid, c in broker._tw_carries.items()}
         if getattr(broker, "_tw_lots", None):
             entry["lots"] = {broker.securities[sid].symbol: lot for sid, lot in broker._tw_lots.items()}
+        assigned = {id(s.feed._tw_assignment): s.feed._tw_assignment for s in broker.securities
+                    if getattr(s.feed, "_tw_assignment", None) is not None}
+        if assigned:
+            entry["early_assignment"] = sorted((canonical(a) for a in assigned.values()), key=repr)
         # the providers, only when set (a run without them keeps its digest)
         actions = getattr(engine, "_actions_provider", None)
         if actions is not None:

@@ -264,6 +264,10 @@ class Strategy(ParamsBase):
         self._tw_orders.append(order)
         return order
 
+    def exercise(self, data=None, size=None):
+        """Exercise a long American option at this bar's close (``broker.exercise``)."""
+        return self.broker.exercise(self.data if data is None else self._tw_resolve(data), size)
+
     def buy_bracket(self, data=None, size=None, price=None, plimit=None, exectype=Order.Limit, valid=None,
                     tradeid=0, trailamount=None, trailpercent=None, oargs=None, stopprice=None,
                     stopexec=Order.Stop, stopargs=None, limitprice=None, limitexec=Order.Limit,

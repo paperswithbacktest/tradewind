@@ -30,6 +30,7 @@ import numpy as np
 from .cashbook import CashBook
 from .clock import ALWAYS_OPEN, TimeSlice
 from .comminfo import CommInfoBase, CommissionInfo
+from .dateutils import num2date
 from .events import CorporateActionEvent, EventBus, OrderEvent, TradeEvent
 from .margin import CashAccountBuyingPower, CashInterest, MarginInterest, MarginLedger, RegTMargin, RegTMarginCall
 from .market import MarketState, PortfolioState
@@ -252,6 +253,9 @@ class BackBroker(BrokerBase):
         self._tw_carries: dict = {}            # ``set_financing`` / ``set_funding``, by SecurityId
         self._tw_lots: dict = {}               # ``set_leverage(lot=)``, by SecurityId
         self._tw_forex_models: dict = {}
+        self._tw_exercises: list = []          # decided at a close, applied at the next slice
+        self._tw_assignable: list = []         # option feeds with an ``EarlyAssignment``
+        self.exercises: list = []              # the early exercises and assignments applied
         self._prev_accrual = None
         self._mark_cache = None
         self._value = self.cash
@@ -336,6 +340,8 @@ class BackBroker(BrokerBase):
         security._portfolio = self.portfolio
         security._market = self.market
         data.security = security
+        if getattr(data, "_tw_assignment", None) is not None:
+            self._tw_assignable.append(data)
         self._mark_cache = None
         if security.properties.quote_currency != self.cashbook.account_currency:
             self.cashbook.ensure(security.properties.quote_currency)
@@ -561,6 +567,58 @@ class BackBroker(BrokerBase):
         if size != order.size:
             order.size = order.created.size = order.created.remsize = order.executed.remsize = size
         return bool(n)
+
+    # -- early exercise and assignment (``tradewind.options``) ------------------------------
+    def exercise(self, data, size: float | None = None):
+        """Exercise ``size`` contracts (all by default) of a long American option, decided
+        at this bar's close: at the next slice the strike is paid and the underlying (or the
+        cash) received, before any fill. Returns the ``options.EarlyExercise`` queued."""
+        from .options import AMERICAN, EarlyExercise
+
+        contract = getattr(data, "contract", None)
+        if contract is None or contract.style != AMERICAN:
+            raise ValueError("exercise needs an American option feed (add_options)")
+        held = self.getposition(data).size
+        queued = sum(e.quantity for e in self._tw_exercises if e.security == data.security.id)
+        size = held - queued if size is None else size
+        if not 0 < size <= held - queued:
+            raise ValueError(f"cannot exercise {size:g} of {held - queued:g} contracts held long")
+        under = getattr(data, "_tw_underlying", None)
+        if under is None or not len(under):
+            raise ValueError("the option has no underlying bar to settle on")
+        event = EarlyExercise(data.security.id, self._now, under.security.id, float(size),
+                              float(under.close[0]))
+        self._tw_exercises.append(event)
+        return event
+
+    def _tw_apply_exercises(self) -> None:
+        events, self._tw_exercises = self._tw_exercises, []
+        for event in events:
+            event.apply_to(self)
+            if event.quantity:
+                self.exercises.append(event)
+                self.bus.publish(CorporateActionEvent(self._now, 0, event))
+        self._mark_cache = None
+
+    def _tw_check_assignments(self, s: TimeSlice) -> None:
+        """Phase 9, at the close: the short American contracts their model assigns."""
+        from .options import EarlyExercise
+
+        today = None
+        for data in self._tw_assignable:
+            security = data.security
+            held = self.getposition(data).size
+            under = data._tw_underlying
+            if held >= 0 or security._delisted or not s.has_bar[security.id] \
+                    or not s.has_bar[under.security.id]:
+                continue
+            today = today or num2date(self._dtnum).date()
+            contract = data.contract
+            spot = float(under.close[0])
+            if contract.expiry > today and data._tw_assignment.assigns(
+                    contract, float(data.close[0]), spot, today):
+                self._tw_exercises.append(EarlyExercise(security.id, self._now, under.security.id,
+                                                        float(held), spot))
 
     # -- currencies ---------------------------------------------------------------------
     def set_account_currency(self, currency: str) -> None:
@@ -1140,6 +1198,8 @@ class BackBroker(BrokerBase):
             return
         if self._tw_receivables:
             self._tw_pay_receivables(s.time)
+        if self._tw_exercises:
+            self._tw_apply_exercises()
         if not s.actions:
             return
         securities = self.securities
@@ -1818,6 +1878,8 @@ class BackBroker(BrokerBase):
             self._tw_futures.check(self, s)
         if self._tw_options is not None:
             self._tw_options.check(self, s)
+        if self._tw_assignable and s is not None:
+            self._tw_check_assignments(s)
 
     def _update_trade(self, order, data, size, price, opened, closed, pnl, comm, dt, newsize, parts=None):
         if opened and closed:
